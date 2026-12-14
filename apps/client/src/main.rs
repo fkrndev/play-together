@@ -23,17 +23,19 @@ use pt_transport::Connection;
 #[derive(Parser)]
 #[command(about = "Play Together native client")]
 struct Args {
-    /// Connect straight to a host address (`ip:port`), no rendezvous.
+    /// Connect straight to a host address (`ip:port` or `name:port`),
+    /// no rendezvous.
     #[arg(long, conflicts_with_all = ["host", "signaling"])]
-    direct: Option<SocketAddr>,
+    direct: Option<String>,
 
-    /// Rendezvous server address for WAN connect by host id.
+    /// Rendezvous server address for WAN connect by host id
+    /// (`ip:port` or `name:port`).
     #[arg(long, requires = "host")]
-    signaling: Option<SocketAddr>,
+    signaling: Option<String>,
 
-    /// Host id to connect to (`pt-xxxx-xxxx-xxxxx`). With `--signaling`
-    /// the lookup goes through the rendezvous server; without it the host
-    /// is found on the LAN via mDNS.
+    /// Host id to connect to (the 8-char share code). With
+    /// `--signaling` the lookup goes through the rendezvous server;
+    /// without it the host is found on the LAN via mDNS.
     #[arg(long, conflicts_with = "direct")]
     host: Option<String>,
 
@@ -102,8 +104,8 @@ async fn main() -> Result<()> {
     }
 
     let cfg = SessionConfig {
-        direct: args.direct.map(|a| a.to_string()),
-        signaling: args.signaling.map(|a| a.to_string()),
+        direct: args.direct,
+        signaling: args.signaling,
         host: args.host,
         force_relay: args.force_relay,
         name: args.name,
