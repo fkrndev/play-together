@@ -1,0 +1,42 @@
+[package]
+name = "pt-host"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+clap.workspace = true
+pt-protocol.workspace = true
+pt-transport.workspace = true
+pt-session.workspace = true
+pt-capture.workspace = true
+pt-encoder.workspace = true
+pt-gpuconvert.workspace = true
+pt-audio.workspace = true
+pt-input.workspace = true
+pt-virtual-gamepad.workspace = true
+pt-fec.workspace = true
+pt-metrics.workspace = true
+pt-security.workspace = true
+pt-pairing.workspace = true
+pt-signaling.workspace = true
+quinn.workspace = true
+bytes.workspace = true
+pt-discovery.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.61", features = [
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Devices_DeviceAndDriverInstallation",
+    "Win32_Devices_Display",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    "Win32_System_Threading",
+] }

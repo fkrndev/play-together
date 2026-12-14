@@ -1,0 +1,32 @@
+[package]
+name = "pt-audio"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+thiserror.workspace = true
+tracing.workspace = true
+anyhow.workspace = true
+pt-protocol.workspace = true
+
+audiopus = { version = "0.3.0-rc.0", default-features = false, features = ["coder"] }
+audiopus_sys = { version = "0.2.2", features = ["static"] }
+# Cross-platform playback (pattern: tether-audio — capture is OS-specific,
+# output rides one abstraction).
+cpal = "0.17"
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Media_Audio",
+    "Win32_Media_KernelStreaming",
+    "Win32_Media_Multimedia",
+    "Win32_Security",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Ole",
+    "Win32_System_Variant",
+    "Win32_System_Threading",
+] }

@@ -1,0 +1,4 @@
+# audiopus_sys vendors an old opus CMakeLists.txt that CMake >= 4.0
+# rejects without this compat floor.
+[env]
+CMAKE_POLICY_VERSION_MINIMUM = "3.5"

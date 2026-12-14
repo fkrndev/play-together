@@ -1,0 +1,17 @@
+[package]
+name = "pt-signaling-server"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+clap.workspace = true
+pt-protocol.workspace = true
+pt-signaling.workspace = true
+pt-transport.workspace = true
+pt-security.workspace = true

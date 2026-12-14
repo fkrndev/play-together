@@ -1,0 +1,24 @@
+[package]
+name = "pt-android"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Android client core: JNI bridge over transport/session/fec"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+pt-transport.workspace = true
+pt-signaling.workspace = true
+pt-session.workspace = true
+pt-protocol.workspace = true
+pt-fec.workspace = true
+pt-security.workspace = true
+pt-pairing.workspace = true
+tokio.workspace = true
+bytes.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+jni = "0.21"

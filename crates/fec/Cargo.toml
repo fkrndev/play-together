@@ -1,0 +1,11 @@
+[package]
+name = "pt-fec"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+pt-protocol = { version = "0.1.0", path = "../protocol" }
+reed-solomon-erasure.workspace = true
+thiserror.workspace = true

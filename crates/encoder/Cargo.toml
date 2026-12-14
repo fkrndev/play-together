@@ -1,0 +1,32 @@
+[package]
+name = "pt-encoder"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+pt-gpuconvert.workspace = true
+tracing-subscriber.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-core = "0.61"
+amffi = { version = "0.1", default-features = false }
+widestring = "1.2"
+windows62 = { package = "windows", version = "0.62", features = [
+    "Win32_Graphics_Direct3D11",
+] }
+windows = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Media_MediaFoundation",
+    "Win32_System_Com",
+    "Win32_System_Variant",
+    "Win32_System_Ole",
+] }

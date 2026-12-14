@@ -1,0 +1,16 @@
+[package]
+name = "pt-virtual-gamepad"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+vigem-rust = "0.2.1"
+
+[target.'cfg(windows)'.dev-dependencies]
+windows = { version = "0.61", features = ["Win32_UI_Input_XboxController"] }
+
+[dependencies]
+thiserror.workspace = true
+tracing.workspace = true

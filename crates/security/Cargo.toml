@@ -1,0 +1,17 @@
+[package]
+name = "pt-security"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+rustls.workspace = true
+rcgen.workspace = true
+sha2.workspace = true
+rand.workspace = true
+ring.workspace = true
+data-encoding.workspace = true
+dirs.workspace = true
+anyhow.workspace = true
+thiserror.workspace = true
