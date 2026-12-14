@@ -20,6 +20,8 @@ import android.view.SurfaceView;
 import android.view.View;
 import android.widget.Button;
 import android.widget.EditText;
+import android.widget.ImageButton;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.FrameLayout;
@@ -39,7 +41,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     private EditText hostField;
     private EditText pinField;
     private Button connectBtn;
-    private Button disconnectBtn;
+    private ImageButton disconnectBtn;
     private TextView statsView;
     private TextView errView;
     private PadOverlay padOverlay;
@@ -62,7 +64,8 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     private static final int MODE_PAD = 0, MODE_MOUSE = 1;
     private TouchPad touchPad;
     private LinearLayout modeBar;
-    private Button modePadBtn, modeMouseBtn, kbdBtn, subModeBtn;
+    private ImageButton modePadBtn, modeMouseBtn, kbdBtn;
+    private Button subModeBtn;
     private volatile int grants = 0x3;
     private int controlMode = -1;      // picked once grants arrive
     private int mouseMode = TouchPad.MODE_REL;
@@ -160,10 +163,9 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         statsView.setLayoutParams(stLp);
         root.addView(statsView);
 
-        disconnectBtn = new Button(this);
-        disconnectBtn.setText("✕");
-        disconnectBtn.setTextSize(16);
-        disconnectBtn.setTextColor(0xFFFFFFFF);
+        disconnectBtn = new ImageButton(this);
+        disconnectBtn.setImageResource(R.drawable.ic_close);
+        disconnectBtn.setColorFilter(0xFFFFFFFF);
         disconnectBtn.setBackground(strokedPill(0xB0101824, 0x66FFFFFF, 22));
         FrameLayout.LayoutParams dcLp = new FrameLayout.LayoutParams(
                 dp(44), dp(44), android.view.Gravity.TOP | android.view.Gravity.START);
@@ -187,8 +189,8 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         modeBar.setLayoutParams(mbLp);
         modeBar.setVisibility(View.GONE);
 
-        modePadBtn = modeBtn("🎮", v -> setMode(MODE_PAD));
-        modeMouseBtn = modeBtn("🖱", v -> setMode(MODE_MOUSE));
+        modePadBtn = iconBtn(R.drawable.ic_gamepad, v -> setMode(MODE_PAD));
+        modeMouseBtn = iconBtn(R.drawable.ic_mouse, v -> setMode(MODE_MOUSE));
         subModeBtn = modeBtn("⇄", v -> {
             mouseMode = mouseMode == TouchPad.MODE_REL
                     ? TouchPad.MODE_ABS : TouchPad.MODE_REL;
@@ -197,7 +199,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                     mouseMode == TouchPad.MODE_REL ? "touchpad" : "sentuh langsung");
         });
         subModeBtn.setText("touchpad");
-        kbdBtn = modeBtn("⌨", v -> toggleKeyboard());
+        kbdBtn = iconBtn(R.drawable.ic_keyboard, v -> toggleKeyboard());
         modeBar.addView(modePadBtn);
         modeBar.addView(modeMouseBtn);
         modeBar.addView(subModeBtn);
@@ -228,19 +230,11 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT));
 
-        // Logo: blue disc with a white play triangle (hidden in landscape).
+        // Logo: app icon (hidden in landscape).
         if (!land) {
-            android.graphics.drawable.GradientDrawable logoBg =
-                    new android.graphics.drawable.GradientDrawable();
-            logoBg.setShape(android.graphics.drawable.GradientDrawable.OVAL);
-            logoBg.setColor(0xFF3D7BFF);
-            TextView logo = new TextView(this);
-            logo.setText("▶");
-            logo.setTextSize(30);
-            logo.setTextColor(0xFFFFFFFF);
-            logo.setGravity(android.view.Gravity.CENTER);
-            logo.setBackground(logoBg);
-            homePanel.addView(logo, new LinearLayout.LayoutParams(dp(76), dp(76)));
+            ImageView logo = new ImageView(this);
+            logo.setImageResource(R.mipmap.ic_launcher);
+            homePanel.addView(logo, new LinearLayout.LayoutParams(dp(84), dp(84)));
         }
 
         TextView title = new TextView(this);
@@ -425,6 +419,16 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
 
     // ---- control-mode helpers ----------------------------------------
 
+    private ImageButton iconBtn(int resId, View.OnClickListener l) {
+        ImageButton b = new ImageButton(this);
+        b.setImageResource(resId);
+        b.setColorFilter(0xFF8B98A8);
+        b.setPadding(dp(10), dp(6), dp(10), dp(6));
+        b.setBackground(null);
+        b.setOnClickListener(l);
+        return b;
+    }
+
     private Button modeBtn(String label, View.OnClickListener l) {
         Button b = new Button(this);
         b.setText(label);
@@ -465,8 +469,8 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         modeMouseBtn.setVisibility(hasKbd ? View.VISIBLE : View.GONE);
         subModeBtn.setVisibility(mouse ? View.VISIBLE : View.GONE);
         kbdBtn.setVisibility(mouse ? View.VISIBLE : View.GONE);
-        modePadBtn.setTextColor(pad ? 0xFF4ADE80 : 0xFF8B98A8);
-        modeMouseBtn.setTextColor(mouse ? 0xFF4ADE80 : 0xFF8B98A8);
+        modePadBtn.setColorFilter(pad ? 0xFF4ADE80 : 0xFF8B98A8);
+        modeMouseBtn.setColorFilter(mouse ? 0xFF4ADE80 : 0xFF8B98A8);
         if (!mouse) hideKeyboard();
     }
 

@@ -2,6 +2,9 @@
   import { invoke } from "@tauri-apps/api/core";
   import { listen } from "@tauri-apps/api/event";
   import { onMount, onDestroy } from "svelte";
+  import {
+    Play, Monitor, Gamepad2, Keyboard, Copy, ChevronRight, ChevronDown,
+  } from "@lucide/svelte";
 
   // ---- engine (join side) ---------------------------------------------
   let engineReady = $state(false);
@@ -187,7 +190,8 @@
 
 <div class="page">
   <header>
-    <h1>▶ Play Together</h1>
+    <span class="logo"><Play size={16} fill="#fff" strokeWidth={0} /></span>
+    <h1>Play Together</h1>
   </header>
 
   <main>
@@ -195,18 +199,20 @@
       <!-- ============ HOME: dua pilihan besar ============ -->
       <div class="choices">
         <div class="card choice">
-          <div class="icon">🖥</div>
+          <span class="icon"><Monitor size={34} strokeWidth={1.6} /></span>
           <h2>Mainkan di PC ini</h2>
           <p>Bagikan layar PC ini supaya teman bisa nonton & ikut main.</p>
           <div class="grants">
             <span>teman boleh pakai:</span>
             <label class="check">
               <input type="checkbox" bind:checked={allowKbd} />
-              🖱 mouse + keyboard
+              <Keyboard size={16} />
+              mouse + keyboard
             </label>
             <label class="check">
               <input type="checkbox" bind:checked={allowPad} />
-              🎮 gamepad
+              <Gamepad2 size={16} />
+              gamepad
             </label>
           </div>
           <button class="wide" onclick={startHost}>MULAI BERBAGI</button>
@@ -214,17 +220,17 @@
         </div>
 
         <div class="card choice">
-          <div class="icon">🎮</div>
+          <span class="icon"><Gamepad2 size={34} strokeWidth={1.6} /></span>
           <h2>Gabung ke teman</h2>
           <p>Masukkan kode dari PC teman untuk nonton atau ikut main.</p>
           <label>
             Kode dari teman
-            <input bind:value={code} placeholder="contoh: pt-abcd-efgh" />
+            <input bind:value={code} placeholder="contoh: u5nuuadh" />
           </label>
           <div class="grid2">
             <label>
               PIN
-              <input bind:value={pin} placeholder="4 angka di PC teman" />
+              <input bind:value={pin} placeholder="4 angka" />
             </label>
             <label>
               Nama kamu
@@ -245,7 +251,8 @@
       </div>
 
       <button class="link" onclick={() => (advanced = !advanced)}>
-        {advanced ? "▾ sembunyikan lanjutan" : "▸ opsi lanjutan"}
+        {#if advanced}<ChevronDown size={13} />{:else}<ChevronRight size={13} />{/if}
+        {advanced ? " sembunyikan lanjutan" : " opsi lanjutan"}
       </button>
       {#if advanced}
         <div class="card">
@@ -281,7 +288,10 @@
             <div class="code">{hostPin}</div>
           </div>
         </div>
-        <button class="ghost" onclick={copyCode}>salin kode</button>
+        <button class="ghost copy" onclick={copyCode}>
+          <Copy size={14} />
+          salin kode
+        </button>
         <p class="dim">
           {hostPeers > 0 ? `${hostPeers} pemain terhubung` : "menunggu pemain…"}
         </p>
@@ -315,15 +325,39 @@
   .page {
     max-width: 640px;
     margin: 0 auto;
-    padding: 28px 20px;
+    padding: 20px 20px;
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
   }
   header {
-    margin-bottom: 20px;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-bottom: 8px;
+  }
+  .logo {
+    width: 28px;
+    height: 28px;
+    border-radius: 50%;
+    background: var(--accent);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: #fff;
+    flex: none;
+  }
+  main {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
   }
   h1 {
-    font-size: 20px;
+    font-size: 19px;
     margin: 0;
-    letter-spacing: 0.04em;
+    letter-spacing: 0.02em;
+    font-weight: 600;
   }
   .choices {
     display: grid;
@@ -345,11 +379,14 @@
     gap: 12px;
   }
   .choice .icon {
-    font-size: 28px;
+    color: var(--accent);
+    display: inline-flex;
+    margin-bottom: 2px;
   }
   .choice h2 {
     margin: 0;
     font-size: 16px;
+    font-weight: 600;
   }
   .choice p {
     margin: 0;
@@ -384,6 +421,19 @@
     font-size: 13px;
     cursor: pointer;
   }
+  .grants .check :global(svg) {
+    color: var(--text-dim);
+    flex: none;
+  }
+  .copy {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    align-self: center;
+  }
+  .copy {
+    border-radius: 8px;
+  }
   .grants input[type="checkbox"] {
     accent-color: var(--accent);
     width: 15px;
@@ -408,6 +458,8 @@
     padding: 10px 2px;
     cursor: pointer;
     text-align: left;
+    display: inline-flex;
+    align-items: center;
   }
   .ghost {
     background: transparent;

@@ -10,7 +10,8 @@
   --danger: #f85149;
   --ok: #3fb950;
   font-family:
-    "Segoe UI", system-ui, -apple-system, sans-serif;
+    "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system,
+    sans-serif;
   color-scheme: dark;
 }
 

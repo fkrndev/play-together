@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="ic_launcher_bg">#2F6DF6</color>
+    <color name="overlay_btn">#AA101418</color>
+    <color name="overlay_btn_active">#CC2F6DF6</color>
+    <color name="overlay_text">#FFFFFFFF</color>
+</resources>
