@@ -90,12 +90,16 @@ struct Stats {
     info: Option<String>,
     /// `SessionStart::codec` (0=h264, 1=hevc); -1 until it arrives.
     codec: i64,
+    /// `InputGrants` bitmask (bit0 = kbd, bit1 = pad). Defaults to both —
+    /// older hosts never send the message.
+    grants: i64,
 }
 
 impl Stats {
     fn new() -> Self {
         Self {
             codec: -1,
+            grants: 0x3,
             ..Default::default()
         }
     }
@@ -261,16 +265,15 @@ pub extern "system" fn Java_dev_playtogether_PtNative_nativeConnect(
         runtime().spawn(async move {
             while !close.load(Ordering::Relaxed) {
                 match ctrl.recv().await {
-                    Ok(Some(frame)) => {
-                        if let Ok(Msg::SessionStart {
+                    Ok(Some(frame)) => match Msg::decode(&frame) {
+                        Ok(Msg::SessionStart {
                             width,
                             height,
                             refresh_milli_hz,
                             audio,
                             codec,
                             ..
-                        }) = Msg::decode(&frame)
-                        {
+                        }) => {
                             let mut st = stats.lock().unwrap();
                             st.codec = codec as i64;
                             st.info = Some(format!(
@@ -278,7 +281,12 @@ pub extern "system" fn Java_dev_playtogether_PtNative_nativeConnect(
                                 refresh_milli_hz as f64 / 1000.0
                             ));
                         }
-                    }
+                        Ok(Msg::InputGrants { kbd, pad }) => {
+                            stats.lock().unwrap().grants =
+                                (kbd as i64) | ((pad as i64) << 1);
+                        }
+                        _ => {}
+                    },
                     _ => break,
                 }
             }
@@ -566,6 +574,21 @@ pub extern "system" fn Java_dev_playtogether_PtNative_nativeCodec(
         .unwrap_or(-1)
 }
 
+/// `int grants(long h)` — `InputGrants` bitmask: bit0 = mouse+keyboard,
+/// bit1 = gamepad. Defaults to 0x3 until the host's message arrives.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_playtogether_PtNative_nativeGrants(
+    _env: JNIEnv,
+    _c: JClass,
+    h: jlong,
+) -> jint {
+    sessions()
+        .lock()
+        .ok()
+        .and_then(|m| m.get(&h).map(|s| s.stats.lock().unwrap().grants as jint))
+        .unwrap_or(0x3)
+}
+
 /// `String lastError()` — the last connect failure, "" when none.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_playtogether_PtNative_nativeLastError(
@@ -602,6 +625,25 @@ pub extern "system" fn Java_dev_playtogether_PtNative_nativeKey(
     );
 }
 
+/// `void mouseRel(long h, int dx, int dy)` — relative cursor delta
+/// (touchpad-style input; screen pixels before host scaling).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_playtogether_PtNative_nativeMouseRel(
+    _e: JNIEnv,
+    _c: JClass,
+    h: jlong,
+    dx: jint,
+    dy: jint,
+) {
+    send_input(
+        h,
+        InputEvent::MouseMove(MousePos::Rel {
+            dx: dx as i32,
+            dy: dy as i32,
+        }),
+    );
+}
+
 /// `void mouseAbs(long h, int x, int y)` — normalized 0..65535.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_playtogether_PtNative_nativeMouseAbs(
@@ -618,6 +660,22 @@ pub extern "system" fn Java_dev_playtogether_PtNative_nativeMouseAbs(
             y: y.clamp(0, 65535) as u16,
         }),
     );
+}
+
+/// `void wheel(long h, int dx, int dy)` — scroll-wheel notches in the
+/// usual ±120-per-notch units (positive dy = scroll up).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_playtogether_PtNative_nativeWheel(
+    _e: JNIEnv,
+    _c: JClass,
+    h: jlong,
+    dx: jint,
+    dy: jint,
+) {
+    send_input(h, InputEvent::MouseWheel {
+        dx: dx as i32,
+        dy: dy as i32,
+    });
 }
 
 #[unsafe(no_mangle)]
@@ -665,6 +723,24 @@ pub extern "system" fn Java_dev_playtogether_PtNative_nativeGamepad(
             ry: ry as i16,
         },
     );
+}
+
+/// `void text(long h, String s)` — Unicode text input (soft keyboard);
+/// the host replays it as KEYEVENTF_UNICODE, so layouts don't matter.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_playtogether_PtNative_nativeText(
+    mut env: JNIEnv,
+    _c: JClass,
+    h: jlong,
+    s: JString,
+) {
+    let Ok(text) = env.get_string(&s).map(String::from) else {
+        return;
+    };
+    if text.is_empty() {
+        return;
+    }
+    send_input(h, InputEvent::Text(text));
 }
 
 /// `void requestIdr(long h)` — asks the host for a keyframe.

@@ -1,8 +1,9 @@
 package dev.playtogether;
 
 import android.content.Context;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
-import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.RectF;
 import android.util.SparseArray;
@@ -10,10 +11,12 @@ import android.view.MotionEvent;
 import android.view.View;
 
 /**
- * On-screen twin-stick gamepad. Feeds whole-state XInput reports through
- * the listener; the host maps them onto a virtual Xbox 360 pad (ViGEm).
- * Touches that land outside every control return false so the video view
- * underneath still gets plain mouse touches.
+ * On-screen gamepad drawn with CC0 "Xelu Controller Prompts" assets
+ * (public domain — thoseawesomeguys.com/prompts), the same prompt set
+ * used by most emulator overlays. Feeds whole-state XInput reports
+ * through the listener; the host maps them onto a virtual Xbox 360 pad
+ * (ViGEm). Touches that land outside every control return false so the
+ * video view underneath still gets plain mouse touches.
  */
 public class PadOverlay extends View {
 
@@ -27,101 +30,114 @@ public class PadOverlay extends View {
             B_L1 = 0x0100, B_R1 = 0x0200, B_A = 0x1000, B_B = 0x2000,
             B_X = 0x4000, B_Y = 0x8000;
 
-    private static final int C_NONE = 0, C_LSTICK = 1, C_RSTICK = 2, C_BTN = 3;
+    private static final int C_NONE = 0, C_LSTICK = 1, C_RSTICK = 2, C_BTN = 3, C_DPAD = 4;
 
-    // Palette — Xbox face-button accents over translucent dark fills.
-    private static final int C_FILL_IDLE = 0x38101824;
-    private static final int C_FILL_HELD = 0x90384656;
-    private static final int C_STROKE_IDLE = 0x66FFFFFF;
-    private static final int C_STROKE_HELD = 0xFFFFFFFF;
+    private static final int C_FILL_IDLE = 0x28101824;
+    private static final int C_FILL_HELD = 0xA0384656;
     private static final int C_STICK_ZONE = 0x18FFFFFF;
-    private static final int C_STICK_BASE = 0x30FFFFFF;
-    private static final int C_STICK_RING = 0x90FFFFFF;
-    private static final int C_STICK_KNOB = 0xE04C8DFF;
+    private static final int C_STICK_RING = 0x60FFFFFF;
 
     private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint stroke = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint text = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint img = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
     private Listener listener;
 
     // Whole pad state.
     private int buttons, lt, rt, lx, ly, rx, ry;
 
-    // Per-pointer assignment: pointerId -> control kind. Buttons reuse the
-    // pointer's assigned Button entry index encoded as C_BTN<<16 | idx.
+    // Per-pointer assignment: pointerId -> control kind; buttons/dpad
+    // pack an index as kind<<16 | idx.
     private final SparseArray<Integer> assign = new SparseArray<>();
 
     // Floating-stick bases; -1 while no finger owns the stick.
     private float lBaseX = -1, lBaseY = -1, rBaseX = -1, rBaseY = -1;
     private int lOwner = -1, rOwner = -1;
 
-    // Static button regions, rebuilt on size change.
     private static class Btn {
-        RectF rect; float cx, cy, r; int bit; String label; boolean round;
-        int accent; boolean held;
+        RectF rect;         // hit region
+        RectF iconRect;     // icon draw region (centered inside rect)
+        int bit;            // XInput bit, 0 = analog trigger
+        boolean trigger;    // index 0/1 drive lt/rt
+        boolean held;
+        Bitmap bmp;
     }
-    private final Btn[] btns = new Btn[10];
+    private final Btn[] btns = new Btn[12];
+    private final Bitmap bmpDpad;
+    private final Bitmap bmpLStick, bmpRStick;
+    private final RectF dpadZone = new RectF();  // whole cross; quadrant decides bit
+    private int dpadBits = 0;
     private int w, h, mind;
+
+    private Bitmap res(int id) {
+        return BitmapFactory.decodeResource(getResources(), id);
+    }
 
     public PadOverlay(Context ctx) {
         super(ctx);
         fill.setStyle(Paint.Style.FILL);
         stroke.setStyle(Paint.Style.STROKE);
-        text.setColor(Color.WHITE);
-        text.setTextAlign(Paint.Align.CENTER);
-        text.setFakeBoldText(true);
+        bmpDpad = res(R.drawable.pad_dpad);
+        bmpLStick = res(R.drawable.pad_lstick);
+        bmpRStick = res(R.drawable.pad_rstick);
         for (int i = 0; i < btns.length; i++) btns[i] = new Btn();
     }
 
     public void setListener(Listener l) { listener = l; }
 
+    private void btn(int i, float l, float t, float r, float b, int resId,
+                     int bit, boolean trigger) {
+        Btn btn = btns[i];
+        btn.rect = new RectF(l * w, t * h, r * w, b * h);
+        // Icon keeps its square aspect centered in the hit region.
+        float iw = Math.min(btn.rect.width(), btn.rect.height());
+        btn.iconRect = new RectF(0, 0, iw, iw);
+        btn.iconRect.offset(btn.rect.centerX() - iw / 2, btn.rect.centerY() - iw / 2);
+        btn.bit = bit;
+        btn.trigger = trigger;
+        btn.bmp = res(resId);
+    }
+
     @Override
     protected void onSizeChanged(int nw, int nh, int ow, int oh) {
         w = nw; h = nh; mind = Math.min(w, h);
-        float ts = mind * 0.045f;
-        text.setTextSize(ts);
-        stroke.setStrokeWidth(Math.max(2f, mind * 0.006f));
-        // Top shoulder bars.
-        rect(0, 0.00f, 0.00f, 0.18f, 0.15f, 0, "LT", 0xFF8B98A8);      // index 0: analog lt
-        rect(1, 0.82f, 0.00f, 1.00f, 0.15f, 0, "RT", 0xFF8B98A8);      // index 1: analog rt
-        rect(2, 0.00f, 0.16f, 0.13f, 0.26f, B_L1, "LB", 0xFF8B98A8);
-        rect(3, 0.87f, 0.16f, 1.00f, 0.26f, B_R1, "RB", 0xFF8B98A8);
-        // Start / Back.
-        circ(4, 0.66f, 0.10f, 0.032f, B_START, "▶", 0xFF3FB950);
-        circ(5, 0.34f, 0.10f, 0.032f, B_BACK, "◀", 0xFF8B98A8);
-        // ABXY diamond, right-center — Xbox colors.
-        circ(6, 0.845f, 0.34f, 0.040f, B_Y, "Y", 0xFFE8C547);
-        circ(7, 0.765f, 0.44f, 0.040f, B_X, "X", 0xFF4C8DFF);
-        circ(8, 0.925f, 0.44f, 0.040f, B_B, "B", 0xFFF85149);
-        circ(9, 0.845f, 0.54f, 0.040f, B_A, "A", 0xFF3FB950);
+        stroke.setStrokeWidth(Math.max(2f, mind * 0.005f));
+        // Shoulder triggers + bumpers.
+        btn(0, 0.005f, 0.005f, 0.175f, 0.105f, R.drawable.pad_lt, 0, true);
+        btn(1, 0.825f, 0.005f, 0.995f, 0.105f, R.drawable.pad_rt, 0, true);
+        btn(2, 0.005f, 0.115f, 0.135f, 0.215f, R.drawable.pad_lb, B_L1, false);
+        btn(3, 0.865f, 0.115f, 0.995f, 0.215f, R.drawable.pad_rb, B_R1, false);
+        // Meta row: back, l3, r3, start.
+        btn(4, 0.355f, 0.02f, 0.425f, 0.13f, R.drawable.pad_back, B_BACK, false);
+        btn(5, 0.435f, 0.03f, 0.495f, 0.125f, R.drawable.pad_l3, B_LTHUMB, false);
+        btn(6, 0.505f, 0.03f, 0.565f, 0.125f, R.drawable.pad_r3, B_RTHUMB, false);
+        btn(7, 0.575f, 0.02f, 0.645f, 0.13f, R.drawable.pad_start, B_START, false);
+        // ABXY diamond, right-center.
+        btn(8, 0.815f, 0.26f, 0.885f, 0.36f, R.drawable.pad_y, B_Y, false);
+        btn(9, 0.735f, 0.35f, 0.805f, 0.45f, R.drawable.pad_x, B_X, false);
+        btn(10, 0.895f, 0.35f, 0.965f, 0.45f, R.drawable.pad_b, B_B, false);
+        btn(11, 0.815f, 0.44f, 0.885f, 0.54f, R.drawable.pad_a, B_A, false);
+        // D-pad cross, left-center — one zone, 4 direction quadrants.
+        dpadZone.set(0.045f * w, 0.27f * h, 0.045f * w + 0.22f * h, 0.49f * h);
     }
 
-    private void rect(int i, float l, float t, float r, float b, int bit, String s, int accent) {
-        btns[i].rect = new RectF(l * w, t * h, r * w, b * h);
-        btns[i].round = false; btns[i].bit = bit; btns[i].label = s;
-        btns[i].accent = accent;
-    }
-
-    private void circ(int i, float cx, float cy, float rf, int bit, String s, int accent) {
-        btns[i].cx = cx * w; btns[i].cy = cy * h; btns[i].r = rf * w;
-        btns[i].round = true; btns[i].bit = bit; btns[i].label = s;
-        btns[i].accent = accent;
-    }
-
-    private boolean hit(Btn b, float x, float y) {
-        if (b.round) {
-            float dx = x - b.cx, dy = y - b.cy;
-            return dx * dx + dy * dy <= b.r * b.r;
-        }
-        return b.rect != null && b.rect.contains(x, y);
+    /** D-pad direction bits for a point inside the cross zone. */
+    private int dpadBitsAt(float x, float y) {
+        float cx = dpadZone.centerX(), cy = dpadZone.centerY();
+        float dx = x - cx, dy = y - cy;
+        int bits = 0;
+        float dead = dpadZone.width() * 0.10f; // small dead center
+        if (dy < -dead) bits |= B_UP;
+        if (dy > dead) bits |= B_DOWN;
+        if (dx < -dead) bits |= B_LEFT;
+        if (dx > dead) bits |= B_RIGHT;
+        return bits;
     }
 
     private int stickZone(float x, float y) {
-        // Bottom-left quadrant owns the left stick, bottom-right below the
-        // buttons owns the right stick. Everything is a floating origin.
+        // Bottom quadrants own the floating sticks.
         if (y > 0.45f * h) {
             if (x < 0.42f * w) return C_LSTICK;
-            if (x > 0.55f * w) return C_RSTICK;
+            if (x > 0.58f * w) return C_RSTICK;
         }
         return C_NONE;
     }
@@ -144,6 +160,20 @@ public class PadOverlay extends View {
         return v < -1f ? -1f : v > 1f ? 1f : v;
     }
 
+    private void applyBtn(int i, boolean down) {
+        Btn b = btns[i];
+        if (b.trigger) {
+            if (i == 0) lt = down ? 255 : 0; else rt = down ? 255 : 0;
+            return;
+        }
+        buttons = down ? buttons | b.bit : buttons & ~b.bit;
+    }
+
+    private void applyDpad(int newBits) {
+        buttons = (buttons & ~(B_UP | B_DOWN | B_LEFT | B_RIGHT)) | newBits;
+        dpadBits = newBits;
+    }
+
     @Override
     public boolean onTouchEvent(MotionEvent ev) {
         int idx = ev.getActionIndex();
@@ -152,14 +182,20 @@ public class PadOverlay extends View {
         switch (ev.getActionMasked()) {
             case MotionEvent.ACTION_DOWN:
             case MotionEvent.ACTION_POINTER_DOWN: {
-                for (int i = 0; i < btns.length; i++) {
-                    if (hit(btns[i], x, y)) {
+                for (int i = 0; i < 12; i++) {
+                    if (btns[i].rect != null && btns[i].rect.contains(x, y)) {
                         assign.put(pid, C_BTN << 16 | i);
                         btns[i].held = true;
                         applyBtn(i, true);
                         emit();
                         return true;
                     }
+                }
+                if (dpadZone.contains(x, y)) {
+                    assign.put(pid, C_DPAD);
+                    applyDpad(dpadBitsAt(x, y));
+                    emit();
+                    return true;
                 }
                 int ctl = stickZone(x, y);
                 if (ctl == C_LSTICK && lOwner < 0) {
@@ -180,11 +216,13 @@ public class PadOverlay extends View {
                     int p = ev.getPointerId(i);
                     Integer a = assign.get(p);
                     if (a == null) continue;
-                    int kind = a >> 16 == 0 ? a : C_BTN;
                     if (a == C_LSTICK || a == C_RSTICK) {
                         updateStick(a, ev.getX(i), ev.getY(i));
                         used = true;
-                    } else if (kind == C_BTN) {
+                    } else if (a == C_DPAD) {
+                        applyDpad(dpadBitsAt(ev.getX(i), ev.getY(i)));
+                        used = true;
+                    } else if (a >> 16 == C_BTN) {
                         btns[a & 0xffff].held = true;
                         used = true;
                     }
@@ -202,9 +240,12 @@ public class PadOverlay extends View {
                     lOwner = -1; lBaseX = lBaseY = -1; lx = ly = 0;
                 } else if (a == C_RSTICK) {
                     rOwner = -1; rBaseX = rBaseY = -1; rx = ry = 0;
+                } else if (a == C_DPAD) {
+                    applyDpad(0);
                 } else {
-                    btns[a & 0xffff].held = false;
-                    applyBtn(a & 0xffff, false);
+                    int i = a & 0xffff;
+                    btns[i].held = false;
+                    applyBtn(i, false);
                 }
                 emit();
                 return true;
@@ -213,66 +254,77 @@ public class PadOverlay extends View {
         return true;
     }
 
-    private void applyBtn(int i, boolean down) {
-        if (i == 0) { lt = down ? 255 : 0; return; }
-        if (i == 1) { rt = down ? 255 : 0; return; }
-        int bit = btns[i].bit;
-        buttons = down ? buttons | bit : buttons & ~bit;
-    }
-
     @Override
     protected void onDraw(Canvas c) {
         // Idle stick-zone hints so users can find the floating sticks.
-        drawIdleStickHint(c, 0.21f * w, 0.72f * h, lBaseX >= 0);
-        drawIdleStickHint(c, 0.79f * w, 0.72f * h, rBaseX >= 0);
+        drawIdleStickHint(c, 0.21f * w, 0.75f * h, lBaseX >= 0, bmpLStick);
+        drawIdleStickHint(c, 0.79f * w, 0.75f * h, rBaseX >= 0, bmpRStick);
 
-        // Shoulder/buttons.
-        for (Btn b : btns) {
+        // Buttons — dark disc backdrop + white prompt icon; held = lit.
+        for (int i = 0; i < 12; i++) {
+            Btn b = btns[i];
+            if (b.bmp == null) continue;
             fill.setColor(b.held ? C_FILL_HELD : C_FILL_IDLE);
-            stroke.setColor(b.held ? C_STROKE_HELD : C_STROKE_IDLE);
-            if (b.round) {
-                c.drawCircle(b.cx, b.cy, b.r, fill);
-                stroke.setColor(b.held ? C_STROKE_HELD : b.accent);
-                c.drawCircle(b.cx, b.cy, b.r, stroke);
-                text.setColor(b.held ? Color.WHITE : b.accent);
-                c.drawText(b.label, b.cx, b.cy + b.r * 0.36f, text);
-            } else {
-                c.drawRoundRect(b.rect, 14, 14, fill);
-                c.drawRoundRect(b.rect, 14, 14, stroke);
-                text.setColor(b.held ? Color.WHITE : b.accent);
-                c.drawText(b.label, b.rect.centerX(),
-                        b.rect.centerY() + b.rect.height() * 0.18f, text);
-            }
+            float r = b.iconRect.width() * (b.held ? 0.62f : 0.58f);
+            c.drawCircle(b.iconRect.centerX(), b.iconRect.centerY(), r, fill);
+            img.setAlpha(b.held ? 255 : 215);
+            c.drawBitmap(b.bmp, null, b.iconRect, img);
         }
-        text.setColor(Color.WHITE);
 
-        // Sticks — drawn while a finger owns them (floating base).
-        drawStick(c, lBaseX, lBaseY, lx, ly);
-        drawStick(c, rBaseX, rBaseY, rx, ry);
+        // D-pad: cross image + per-direction held glow.
+        fill.setColor(dpadBits != 0 ? C_FILL_HELD : C_FILL_IDLE);
+        c.drawCircle(dpadZone.centerX(), dpadZone.centerY(),
+                dpadZone.width() * 0.5f, fill);
+        img.setAlpha(215);
+        c.drawBitmap(bmpDpad, null, dpadZone, img);
+        if (dpadBits != 0) {
+            // Highlight the held quadrant with an accent wedge.
+            fill.setColor(0x804C8DFF);
+            float cx = dpadZone.centerX(), cy = dpadZone.centerY(),
+                    r = dpadZone.width() * 0.44f;
+            if ((dpadBits & B_UP) != 0)
+                c.drawCircle(cx, cy - r * 0.5f, r * 0.28f, fill);
+            if ((dpadBits & B_DOWN) != 0)
+                c.drawCircle(cx, cy + r * 0.5f, r * 0.28f, fill);
+            if ((dpadBits & B_LEFT) != 0)
+                c.drawCircle(cx - r * 0.5f, cy, r * 0.28f, fill);
+            if ((dpadBits & B_RIGHT) != 0)
+                c.drawCircle(cx + r * 0.5f, cy, r * 0.28f, fill);
+        }
+
+        // Sticks — prompt icon knob on a floating base.
+        drawStick(c, lBaseX, lBaseY, lx, ly, bmpLStick);
+        drawStick(c, rBaseX, rBaseY, rx, ry, bmpRStick);
     }
 
-    private void drawIdleStickHint(Canvas c, float cx, float cy, boolean owned) {
+    private void drawIdleStickHint(Canvas c, float cx, float cy, boolean owned,
+                                   Bitmap icon) {
         if (owned) return;
         float r = mind * 0.14f;
         fill.setColor(C_STICK_ZONE);
         c.drawCircle(cx, cy, r, fill);
         stroke.setColor(C_STICK_ZONE);
         c.drawCircle(cx, cy, r, stroke);
-        fill.setColor(C_STICK_ZONE);
-        c.drawCircle(cx, cy, mind * 0.05f, fill);
+        img.setAlpha(90);
+        float iw = r * 1.2f;
+        c.drawBitmap(icon, null,
+                new RectF(cx - iw / 2, cy - iw / 2, cx + iw / 2, cy + iw / 2), img);
+        img.setAlpha(255);
     }
 
-    private void drawStick(Canvas c, float bx, float by, int sx, int sy) {
+    private void drawStick(Canvas c, float bx, float by, int sx, int sy,
+                           Bitmap icon) {
         if (bx < 0) return;
-        float range = mind * 0.14f, knob = mind * 0.055f;
-        fill.setColor(C_STICK_BASE);
+        float range = mind * 0.14f, knob = mind * 0.065f;
+        fill.setColor(C_STICK_ZONE);
         c.drawCircle(bx, by, range, fill);
         stroke.setColor(C_STICK_RING);
         c.drawCircle(bx, by, range, stroke);
         float kx = bx + sx / 32767f * range, ky = by - sy / 32767f * range;
-        fill.setColor(C_STICK_KNOB);
-        c.drawCircle(kx, ky, knob, fill);
-        stroke.setColor(C_STROKE_HELD);
-        c.drawCircle(kx, ky, knob, stroke);
+        fill.setColor(0x60101824);
+        c.drawCircle(kx, ky, knob * 1.15f, fill);
+        img.setAlpha(255);
+        c.drawBitmap(icon, null,
+                new RectF(kx - knob, ky - knob, kx + knob, ky + knob), img);
     }
 }

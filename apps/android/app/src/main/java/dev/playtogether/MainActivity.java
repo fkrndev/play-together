@@ -55,17 +55,62 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     private Thread audioThread;
     private final Handler handler = new Handler(Looper.getMainLooper());
 
-    // Accumulated XInput-style gamepad state.
-    private int padButtons = 0;
-    private int padLt = 0, padRt = 0;
-    private int padLx = 0, padLy = 0, padRx = 0, padRy = 0;
+    // ---- control modes -----------------------------------------------
+    // The host grants input channels via InputGrants (bit0 = mouse+kbd,
+    // bit1 = gamepad). When both are granted the user switches between
+    // them; when only one is, that mode is forced.
+    private static final int MODE_PAD = 0, MODE_MOUSE = 1;
+    private TouchPad touchPad;
+    private LinearLayout modeBar;
+    private Button modePadBtn, modeMouseBtn, kbdBtn, subModeBtn;
+    private volatile int grants = 0x3;
+    private int controlMode = -1;      // picked once grants arrive
+    private int mouseMode = TouchPad.MODE_REL;
+    private boolean kbdVisible = false;
+
+    // Overlay pad state, kept separate from the physical pad so neither
+    // wipes the other — emitted reports merge both.
+    private int ovrButtons, ovrLt, ovrRt, ovrLx, ovrLy, ovrRx, ovrRy;
+    private int phyButtons, phyLt, phyRt, phyLx, phyLy, phyRx, phyRy;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         FrameLayout root = new FrameLayout(this);
 
-        surfaceView = new SurfaceView(this);
+        // The surface doubles as the soft-keyboard target: it advertises
+        // an InputConnection so IME text lands as Unicode on the host.
+        surfaceView = new SurfaceView(this) {
+            @Override public boolean onCheckIsTextEditor() { return true; }
+            @Override public android.view.inputmethod.InputConnection
+                    onCreateInputConnection(android.view.inputmethod.EditorInfo outAttrs) {
+                outAttrs.inputType = android.text.InputType.TYPE_CLASS_TEXT
+                        | android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS;
+                outAttrs.imeOptions =
+                        android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI;
+                return new android.view.inputmethod.BaseInputConnection(this, false) {
+                    @Override public boolean commitText(CharSequence t, int c) {
+                        if (session != 0)
+                            PtNative.nativeText(session, t.toString());
+                        return true;
+                    }
+                    @Override public boolean deleteSurroundingText(int b, int a) {
+                        sendScancode(0x0E); // backspace
+                        return true;
+                    }
+                    @Override public boolean sendKeyEvent(KeyEvent e) {
+                        if (e.getAction() == KeyEvent.ACTION_DOWN) {
+                            Integer sc = SCANCODES.get(e.getKeyCode());
+                            if (sc != null) sendScancode(sc);
+                            else if (e.getKeyCode() == KeyEvent.KEYCODE_ENTER)
+                                sendScancode(0x1C);
+                        }
+                        return true;
+                    }
+                };
+            }
+        };
+        surfaceView.setFocusableInTouchMode(true);
         surfaceView.getHolder().addCallback(this);
         root.addView(surfaceView, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
@@ -73,7 +118,29 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
 
         padOverlay = new PadOverlay(this);
         padOverlay.setListener(this::onPadOverlay);
+        padOverlay.setVisibility(View.GONE);
         root.addView(padOverlay, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT));
+
+        touchPad = new TouchPad(this);
+        touchPad.setVisibility(View.GONE);
+        touchPad.setListener(new TouchPad.Listener() {
+            @Override public void moveRel(int dx, int dy) {
+                if (session != 0) PtNative.nativeMouseRel(session, dx, dy);
+            }
+            @Override public void moveAbs(float nx, float ny) {
+                if (session != 0)
+                    PtNative.nativeMouseAbs(session, (int) nx, (int) ny);
+            }
+            @Override public void button(int btn, boolean down) {
+                if (session != 0) PtNative.nativeMouseButton(session, btn, down);
+            }
+            @Override public void scroll(int dx, int dy) {
+                if (session != 0) sendWheel(dy);
+            }
+        });
+        root.addView(touchPad, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT));
 
@@ -105,6 +172,37 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         disconnectBtn.setVisibility(View.GONE);
         disconnectBtn.setOnClickListener(v -> stopSession());
         root.addView(disconnectBtn);
+
+        // ---- mode bar (top-center): 🎮 / 🖱 switch + mouse sub-mode + ⌨
+        modeBar = new LinearLayout(this);
+        modeBar.setOrientation(LinearLayout.HORIZONTAL);
+        modeBar.setGravity(android.view.Gravity.CENTER);
+        modeBar.setBackground(strokedPill(0xB0101824, 0x55384656, 20));
+        modeBar.setPadding(dp(6), dp(2), dp(6), dp(2));
+        FrameLayout.LayoutParams mbLp = new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                android.view.Gravity.TOP | android.view.Gravity.CENTER_HORIZONTAL);
+        mbLp.setMargins(0, dp(10), 0, 0);
+        modeBar.setLayoutParams(mbLp);
+        modeBar.setVisibility(View.GONE);
+
+        modePadBtn = modeBtn("🎮", v -> setMode(MODE_PAD));
+        modeMouseBtn = modeBtn("🖱", v -> setMode(MODE_MOUSE));
+        subModeBtn = modeBtn("⇄", v -> {
+            mouseMode = mouseMode == TouchPad.MODE_REL
+                    ? TouchPad.MODE_ABS : TouchPad.MODE_REL;
+            touchPad.setMode(mouseMode);
+            subModeBtn.setText(
+                    mouseMode == TouchPad.MODE_REL ? "touchpad" : "sentuh langsung");
+        });
+        subModeBtn.setText("touchpad");
+        kbdBtn = modeBtn("⌨", v -> toggleKeyboard());
+        modeBar.addView(modePadBtn);
+        modeBar.addView(modeMouseBtn);
+        modeBar.addView(subModeBtn);
+        modeBar.addView(kbdBtn);
+        root.addView(modeBar);
 
         // ---- home screen -------------------------------------------
         // Compact spacing on landscape/short screens so nothing clips.
@@ -261,24 +359,6 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
             handler.postDelayed(() -> startSession(autoAddr, pin), 500);
         }
 
-        surfaceView.setOnTouchListener((v, ev) -> {
-            int w = v.getWidth(), hgt = v.getHeight();
-            int x = (int) (ev.getX() * 65535f / Math.max(1, w));
-            int y = (int) (ev.getY() * 65535f / Math.max(1, hgt));
-            switch (ev.getActionMasked()) {
-                case MotionEvent.ACTION_DOWN:
-                    sendPadOrMouse(x, y, true);
-                    break;
-                case MotionEvent.ACTION_MOVE:
-                    if (session != 0) PtNative.nativeMouseAbs(session, x, y);
-                    break;
-                case MotionEvent.ACTION_UP:
-                case MotionEvent.ACTION_CANCEL:
-                    sendPadOrMouse(x, y, false);
-                    break;
-            }
-            return true;
-        });
     }
 
     // ---- ui helpers -------------------------------------------------
@@ -343,10 +423,92 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         return e;
     }
 
-    private void sendPadOrMouse(int x, int y, boolean down) {
+    // ---- control-mode helpers ----------------------------------------
+
+    private Button modeBtn(String label, View.OnClickListener l) {
+        Button b = new Button(this);
+        b.setText(label);
+        b.setTextSize(13);
+        b.setTextColor(0xFFFFFFFF);
+        b.setAllCaps(false);
+        b.setMinWidth(0);
+        b.setMinimumWidth(0);
+        b.setPadding(dp(12), dp(4), dp(12), dp(4));
+        b.setBackground(null);
+        b.setOnClickListener(l);
+        return b;
+    }
+
+    /** Apply the current grants + chosen mode to the overlay surfaces. */
+    private void applyControls() {
+        boolean hasKbd = (grants & 1) != 0, hasPad = (grants & 2) != 0;
+        if (session == 0) {
+            modeBar.setVisibility(View.GONE);
+            padOverlay.setVisibility(View.GONE);
+            touchPad.setVisibility(View.GONE);
+            hideKeyboard();
+            return;
+        }
+        // Pick a legal mode if none / current one got revoked.
+        if (controlMode == MODE_PAD && !hasPad) controlMode = -1;
+        if (controlMode == MODE_MOUSE && !hasKbd) controlMode = -1;
+        if (controlMode < 0) {
+            controlMode = hasPad ? MODE_PAD : hasKbd ? MODE_MOUSE : -1;
+        }
+        boolean pad = controlMode == MODE_PAD && hasPad;
+        boolean mouse = controlMode == MODE_MOUSE && hasKbd;
+        padOverlay.setVisibility(pad ? View.VISIBLE : View.GONE);
+        touchPad.setVisibility(mouse ? View.VISIBLE : View.GONE);
+        // Switcher only makes sense when both channels are granted.
+        modeBar.setVisibility((hasKbd && hasPad) || mouse ? View.VISIBLE : View.GONE);
+        modePadBtn.setVisibility(hasPad ? View.VISIBLE : View.GONE);
+        modeMouseBtn.setVisibility(hasKbd ? View.VISIBLE : View.GONE);
+        subModeBtn.setVisibility(mouse ? View.VISIBLE : View.GONE);
+        kbdBtn.setVisibility(mouse ? View.VISIBLE : View.GONE);
+        modePadBtn.setTextColor(pad ? 0xFF4ADE80 : 0xFF8B98A8);
+        modeMouseBtn.setTextColor(mouse ? 0xFF4ADE80 : 0xFF8B98A8);
+        if (!mouse) hideKeyboard();
+    }
+
+    private void setMode(int mode) {
+        controlMode = mode;
+        applyControls();
+    }
+
+    private void toggleKeyboard() {
+        kbdVisible = !kbdVisible;
+        android.view.inputmethod.InputMethodManager imm =
+                (android.view.inputmethod.InputMethodManager)
+                        getSystemService(INPUT_METHOD_SERVICE);
+        if (kbdVisible) {
+            surfaceView.requestFocus();
+            imm.showSoftInput(surfaceView,
+                    android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT);
+        } else {
+            hideKeyboard();
+        }
+    }
+
+    private void hideKeyboard() {
+        if (!kbdVisible && !surfaceView.hasWindowFocus()) return;
+        kbdVisible = false;
+        android.view.inputmethod.InputMethodManager imm =
+                (android.view.inputmethod.InputMethodManager)
+                        getSystemService(INPUT_METHOD_SERVICE);
+        imm.hideSoftInputFromWindow(surfaceView.getWindowToken(), 0);
+    }
+
+    /** One press+release of a PS/2 set-1 scancode (bit16 = extended). */
+    private void sendScancode(int sc) {
         if (session == 0) return;
-        PtNative.nativeMouseAbs(session, x, y);
-        PtNative.nativeMouseButton(session, 0, down);
+        PtNative.nativeKey(session, sc, true);
+        PtNative.nativeKey(session, sc, false);
+    }
+
+    /** Mouse wheel — dy in notches (positive = scroll up). */
+    private void sendWheel(int notches) {
+        if (session != 0)
+            PtNative.nativeWheel(session, 0, notches * 120);
     }
 
     private void startSession(String addr, String pin) {
@@ -368,6 +530,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
             }
             session = h;
             running = true;
+            grants = PtNative.nativeGrants(h); // may upgrade once msg lands
             prefs.edit()
                     .putString("last_host", addr)
                     .putString("last_pin", pin)
@@ -376,6 +539,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                 homeScroll.setVisibility(View.GONE);
                 disconnectBtn.setVisibility(View.VISIBLE);
                 errView.setText("");
+                applyControls();
             });
             startVideo(h);
             startAudio(h);
@@ -391,8 +555,12 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
             session = 0;
             new Thread(() -> PtNative.nativeClose(h)).start();
         }
-        padButtons = 0;
-        padLt = padRt = padLx = padLy = padRx = padRy = 0;
+        ovrButtons = phyButtons = 0;
+        ovrLt = ovrRt = ovrLx = ovrLy = ovrRx = ovrRy = 0;
+        phyLt = phyRt = phyLx = phyLy = phyRx = phyRy = 0;
+        controlMode = -1;
+        grants = 0x3;
+        handler.post(this::applyControls);
         homeScroll.setVisibility(View.VISIBLE);
         disconnectBtn.setVisibility(View.GONE);
         statsView.setText("");
@@ -579,9 +747,16 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
 
     private final Runnable statsTick = new Runnable() {
         @Override public void run() {
-            if (session != 0) statsView.setText(PtNative.nativeStats(session)
-                    + "  a_in=" + aIn + " a_out=" + aOut + " a_pcm=" + aPcm
-                    + " [" + aFmt + "]");
+            if (session != 0) {
+                statsView.setText(PtNative.nativeStats(session)
+                        + "  a_in=" + aIn + " a_out=" + aOut + " a_pcm=" + aPcm
+                        + " [" + aFmt + "]");
+                int g = PtNative.nativeGrants(session);
+                if (g != grants) {
+                    grants = g;
+                    applyControls();
+                }
+            }
             if (running) handler.postDelayed(this, 1000);
         }
     };
@@ -614,53 +789,99 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         }
     }
 
+    /** Merge overlay + physical pad state and push one XInput report. */
     private void padChanged() {
         if (session != 0) {
-            PtNative.nativeGamepad(session, padButtons, padLt, padRt,
-                    padLx, padLy, padRx, padRy);
+            PtNative.nativeGamepad(session,
+                    ovrButtons | phyButtons,
+                    Math.max(ovrLt, phyLt), Math.max(ovrRt, phyRt),
+                    phyLx != 0 ? phyLx : ovrLx,
+                    phyLy != 0 ? phyLy : ovrLy,
+                    phyRx != 0 ? phyRx : ovrRx,
+                    phyRy != 0 ? phyRy : ovrRy);
         }
     }
 
-    /** On-screen pad pushes whole-state reports; fold into our fields. */
+    /** On-screen pad pushes whole-state reports; merged in padChanged. */
     private void onPadOverlay(int b, int lt, int rt, int lx, int ly, int rx, int ry) {
-        padButtons = b;
-        padLt = lt; padRt = rt;
-        padLx = lx; padLy = ly; padRx = rx; padRy = ry;
+        ovrButtons = b;
+        ovrLt = lt; ovrRt = rt;
+        ovrLx = lx; ovrLy = ly; ovrRx = rx; ovrRy = ry;
         padChanged();
     }
 
-    @Override
-    public boolean onKeyDown(int keyCode, KeyEvent event) {
-        int bit = mapButton(keyCode);
-        if (bit != 0) {
-            padButtons |= bit;
-            padChanged();
-            return true;
-        }
-        return super.onKeyDown(keyCode, event);
+    /** True when the key event comes from a gamepad/joystick device. */
+    private static boolean isPadSource(KeyEvent ev) {
+        InputDevice d = ev.getDevice();
+        return d == null
+                || (d.getSources() & InputDevice.SOURCE_GAMEPAD) != 0
+                || (d.getSources() & InputDevice.SOURCE_JOYSTICK) != 0;
     }
 
     @Override
-    public boolean onKeyUp(int keyCode, KeyEvent event) {
-        int bit = mapButton(keyCode);
-        if (bit != 0) {
-            padButtons &= ~bit;
+    public boolean dispatchKeyEvent(KeyEvent event) {
+        if (session == 0) return super.dispatchKeyEvent(event);
+        int code = event.getKeyCode();
+        boolean down = event.getAction() == KeyEvent.ACTION_DOWN
+                || event.getAction() == KeyEvent.ACTION_MULTIPLE;
+        if (event.getAction() != KeyEvent.ACTION_DOWN
+                && event.getAction() != KeyEvent.ACTION_UP) {
+            return super.dispatchKeyEvent(event);
+        }
+        // Triggers may arrive as buttons on some pads.
+        if (code == KeyEvent.KEYCODE_BUTTON_L2) {
+            phyLt = down ? 255 : 0; padChanged(); return true;
+        }
+        if (code == KeyEvent.KEYCODE_BUTTON_R2) {
+            phyRt = down ? 255 : 0; padChanged(); return true;
+        }
+        int bit = mapButton(code);
+        if (bit != 0 && isPadSource(event)) {
+            phyButtons = down ? phyButtons | bit : phyButtons & ~bit;
             padChanged();
             return true;
         }
-        return super.onKeyUp(keyCode, event);
+        if (!isPadSource(event)) {
+            // Physical keyboard (USB/BT): PS/2 set-1 scancode.
+            Integer sc = SCANCODES.get(code);
+            if (sc != null) {
+                if (session != 0) PtNative.nativeKey(session, sc, down);
+                return true;
+            }
+            if (code == KeyEvent.KEYCODE_BACK && down) {
+                sendScancode(0x01); // Android Back = ESC on the host
+                return true;
+            }
+            return true; // swallow other keys during a session
+        }
+        return super.dispatchKeyEvent(event);
     }
 
     @Override
     public boolean onGenericMotionEvent(MotionEvent event) {
         if ((event.getSource() & InputDevice.SOURCE_JOYSTICK) != 0
                 && event.getAction() == MotionEvent.ACTION_MOVE) {
-            padLx = stick(event.getAxisValue(MotionEvent.AXIS_X));
-            padLy = stick(-event.getAxisValue(MotionEvent.AXIS_Y));
-            padRx = stick(event.getAxisValue(MotionEvent.AXIS_Z));
-            padRy = stick(-event.getAxisValue(MotionEvent.AXIS_RZ));
-            padLt = trig(event.getAxisValue(MotionEvent.AXIS_LTRIGGER));
-            padRt = trig(event.getAxisValue(MotionEvent.AXIS_RTRIGGER));
+            phyLx = stick(event.getAxisValue(MotionEvent.AXIS_X));
+            phyLy = stick(-event.getAxisValue(MotionEvent.AXIS_Y));
+            phyRx = stick(event.getAxisValue(MotionEvent.AXIS_Z));
+            phyRy = stick(-event.getAxisValue(MotionEvent.AXIS_RZ));
+            phyLt = trig(event.getAxisValue(MotionEvent.AXIS_LTRIGGER));
+            phyRt = trig(event.getAxisValue(MotionEvent.AXIS_RTRIGGER));
+            // Some pads report triggers as GAS/BRAKE instead.
+            if (phyLt == 0)
+                phyLt = trig(event.getAxisValue(MotionEvent.AXIS_BRAKE));
+            if (phyRt == 0)
+                phyRt = trig(event.getAxisValue(MotionEvent.AXIS_GAS));
+            // Hat switch = dpad on many pads.
+            float hx = event.getAxisValue(MotionEvent.AXIS_HAT_X);
+            float hy = event.getAxisValue(MotionEvent.AXIS_HAT_Y);
+            int hat = 0;
+            if (hy < -0.5f) hat |= B_UP;
+            if (hy > 0.5f) hat |= B_DOWN;
+            if (hx < -0.5f) hat |= B_LEFT;
+            if (hx > 0.5f) hat |= B_RIGHT;
+            phyButtons = (phyButtons
+                    & ~(B_UP | B_DOWN | B_LEFT | B_RIGHT)) | hat;
             padChanged();
             return true;
         }
@@ -673,6 +894,85 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
 
     private static int trig(float v) {
         return Math.max(0, Math.min(255, Math.round(v * 255f)));
+    }
+
+    /**
+     * Android keyCode → PS/2 set-1 scancode for physical keyboards.
+     * Bit16 marks extended keys (E0 prefix) — the host's injector turns
+     * it into KEYEVENTF_EXTENDEDKEY.
+     */
+    private static final java.util.HashMap<Integer, Integer> SCANCODES =
+            new java.util.HashMap<>();
+    static {
+        int[] letter = {
+                0x1E, 0x30, 0x2E, 0x20, 0x12, 0x21, 0x22, 0x23, 0x17,
+                0x24, 0x25, 0x26, 0x32, 0x31, 0x18, 0x19, 0x10, 0x13,
+                0x1F, 0x14, 0x16, 0x2F, 0x11, 0x2D, 0x15, 0x2C};
+        for (int i = 0; i < 26; i++)
+            SCANCODES.put(KeyEvent.KEYCODE_A + i, letter[i]);
+        for (int i = 0; i <= 9; i++)  // KEYCODE_0..9 → 0=0x0B, 1..9=0x02..0x0A
+            SCANCODES.put(KeyEvent.KEYCODE_0 + i, i == 0 ? 0x0B : 0x01 + i);
+        int[][] m = {
+                {KeyEvent.KEYCODE_ENTER, 0x1C},
+                {KeyEvent.KEYCODE_ESCAPE, 0x01},
+                {KeyEvent.KEYCODE_DEL, 0x0E},            // backspace
+                {KeyEvent.KEYCODE_TAB, 0x0F},
+                {KeyEvent.KEYCODE_SPACE, 0x39},
+                {KeyEvent.KEYCODE_MINUS, 0x0C},
+                {KeyEvent.KEYCODE_EQUALS, 0x0D},
+                {KeyEvent.KEYCODE_LEFT_BRACKET, 0x1A},
+                {KeyEvent.KEYCODE_RIGHT_BRACKET, 0x1B},
+                {KeyEvent.KEYCODE_BACKSLASH, 0x2B},
+                {KeyEvent.KEYCODE_SEMICOLON, 0x27},
+                {KeyEvent.KEYCODE_APOSTROPHE, 0x28},
+                {KeyEvent.KEYCODE_GRAVE, 0x29},
+                {KeyEvent.KEYCODE_COMMA, 0x33},
+                {KeyEvent.KEYCODE_PERIOD, 0x34},
+                {KeyEvent.KEYCODE_SLASH, 0x35},
+                {KeyEvent.KEYCODE_SHIFT_LEFT, 0x2A},
+                {KeyEvent.KEYCODE_SHIFT_RIGHT, 0x36},
+                {KeyEvent.KEYCODE_CTRL_LEFT, 0x1D},
+                {KeyEvent.KEYCODE_CTRL_RIGHT, 0x10000 | 0x1D},
+                {KeyEvent.KEYCODE_ALT_LEFT, 0x38},
+                {KeyEvent.KEYCODE_ALT_RIGHT, 0x10000 | 0x38},
+                {KeyEvent.KEYCODE_META_LEFT, 0x10000 | 0x5B},
+                {KeyEvent.KEYCODE_META_RIGHT, 0x10000 | 0x5C},
+                {KeyEvent.KEYCODE_DPAD_UP, 0x10000 | 0x48},
+                {KeyEvent.KEYCODE_DPAD_DOWN, 0x10000 | 0x50},
+                {KeyEvent.KEYCODE_DPAD_LEFT, 0x10000 | 0x4B},
+                {KeyEvent.KEYCODE_DPAD_RIGHT, 0x10000 | 0x4D},
+                {KeyEvent.KEYCODE_FORWARD_DEL, 0x10000 | 0x53},
+                {KeyEvent.KEYCODE_INSERT, 0x10000 | 0x52},
+                {KeyEvent.KEYCODE_MOVE_HOME, 0x10000 | 0x47},
+                {KeyEvent.KEYCODE_MOVE_END, 0x10000 | 0x4F},
+                {KeyEvent.KEYCODE_PAGE_UP, 0x10000 | 0x49},
+                {KeyEvent.KEYCODE_PAGE_DOWN, 0x10000 | 0x51},
+                {KeyEvent.KEYCODE_CAPS_LOCK, 0x3A},
+                {KeyEvent.KEYCODE_NUM_LOCK, 0x45},
+                {KeyEvent.KEYCODE_SCROLL_LOCK, 0x46},
+                {KeyEvent.KEYCODE_BREAK, 0x10000 | 0x46}, // Pause
+        };
+        for (int[] kv : m) SCANCODES.put(kv[0], kv[1]);
+        for (int i = 0; i < 10; i++)   // F1..F10 = 0x3B..0x44
+            SCANCODES.put(KeyEvent.KEYCODE_F1 + i, 0x3B + i);
+        SCANCODES.put(KeyEvent.KEYCODE_F11, 0x57);
+        SCANCODES.put(KeyEvent.KEYCODE_F12, 0x58);
+        SCANCODES.put(KeyEvent.KEYCODE_NUMPAD_1, 0x4F);
+        SCANCODES.put(KeyEvent.KEYCODE_NUMPAD_2, 0x50);
+        SCANCODES.put(KeyEvent.KEYCODE_NUMPAD_3, 0x51);
+        SCANCODES.put(KeyEvent.KEYCODE_NUMPAD_4, 0x4B);
+        SCANCODES.put(KeyEvent.KEYCODE_NUMPAD_5, 0x4C);
+        SCANCODES.put(KeyEvent.KEYCODE_NUMPAD_6, 0x4D);
+        SCANCODES.put(KeyEvent.KEYCODE_NUMPAD_7, 0x47);
+        SCANCODES.put(KeyEvent.KEYCODE_NUMPAD_8, 0x48);
+        SCANCODES.put(KeyEvent.KEYCODE_NUMPAD_9, 0x49);
+        SCANCODES.put(KeyEvent.KEYCODE_NUMPAD_0, 0x52);
+        SCANCODES.put(KeyEvent.KEYCODE_NUMPAD_DOT, 0x53);
+        SCANCODES.put(KeyEvent.KEYCODE_NUMPAD_DIVIDE, 0x10000 | 0x35);
+        SCANCODES.put(KeyEvent.KEYCODE_NUMPAD_MULTIPLY, 0x37);
+        SCANCODES.put(KeyEvent.KEYCODE_NUMPAD_SUBTRACT, 0x4A);
+        SCANCODES.put(KeyEvent.KEYCODE_NUMPAD_ADD, 0x4E);
+        SCANCODES.put(KeyEvent.KEYCODE_NUMPAD_ENTER, 0x10000 | 0x1C);
     }
 
     // ---- lifecycle --------------------------------------------------

@@ -26,6 +26,9 @@
   let hostPeers = $state(0);
   let hostError = $state("");
   let hostStopping = false;
+  // Channels the host lets guests use.
+  let allowKbd = $state(true);
+  let allowPad = $state(true);
 
   let unlisten = [];
 
@@ -101,6 +104,8 @@
       await invoke("host_start", {
         pin: hostPin,
         name: name || "pc",
+        allow_kbd: allowKbd,
+        allow_pad: allowPad,
       });
     } catch (e) {
       hostError = String(e);
@@ -193,6 +198,17 @@
           <div class="icon">🖥</div>
           <h2>Mainkan di PC ini</h2>
           <p>Bagikan layar PC ini supaya teman bisa nonton & ikut main.</p>
+          <div class="grants">
+            <span>teman boleh pakai:</span>
+            <label class="check">
+              <input type="checkbox" bind:checked={allowKbd} />
+              🖱 mouse + keyboard
+            </label>
+            <label class="check">
+              <input type="checkbox" bind:checked={allowPad} />
+              🎮 gamepad
+            </label>
+          </div>
           <button class="wide" onclick={startHost}>MULAI BERBAGI</button>
           {#if hostError}<p class="error">{hostError}</p>{/if}
         </div>
@@ -352,6 +368,26 @@
     display: grid;
     grid-template-columns: 1fr 1fr;
     gap: 10px;
+  }
+  .grants {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    font-size: 12px;
+    color: var(--text-dim);
+  }
+  .grants .check {
+    flex-direction: row;
+    align-items: center;
+    gap: 8px;
+    color: var(--text);
+    font-size: 13px;
+    cursor: pointer;
+  }
+  .grants input[type="checkbox"] {
+    accent-color: var(--accent);
+    width: 15px;
+    height: 15px;
   }
   .wide {
     width: 100%;

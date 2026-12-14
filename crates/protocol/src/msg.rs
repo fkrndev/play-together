@@ -121,6 +121,11 @@ pub enum Msg {
     /// (selective repeat — cheaper than an IDR for isolated loss).
     /// Indices into the frame's shard vector, data + parity alike.
     Nack { frame_seq: u32, shards: Vec<u16> },
+    /// host → client: which input channels this client may use. `kbd`
+    /// covers keyboard, mouse and text events; `pad` covers the virtual
+    /// gamepad. Sent after `AssignPlayer`; absent means everything is
+    /// allowed (older hosts never send it).
+    InputGrants { kbd: bool, pad: bool },
     /// either side: orderly shutdown.
     Goodbye { reason: String },
     /// host → client: hard failure, then close.
@@ -208,6 +213,9 @@ impl Msg {
                     w.u16(*s);
                 }
             }
+            Self::InputGrants { kbd, pad } => {
+                w.u8(0x0f).bool(*kbd).bool(*pad);
+            }
             Self::Goodbye { reason } => {
                 w.u8(0x0a).str(reason);
             }
@@ -277,6 +285,10 @@ impl Msg {
                 }
                 Self::Nack { frame_seq, shards }
             }
+            0x0f => Self::InputGrants {
+                kbd: r.bool()?,
+                pad: r.bool()?,
+            },
             0x0a => Self::Goodbye {
                 reason: r.str()?.to_owned(),
             },
@@ -352,6 +364,10 @@ mod tests {
             host_us: 1_700_000_000_000_250,
         });
         roundtrip(Msg::RequestIdr);
+        roundtrip(Msg::InputGrants {
+            kbd: true,
+            pad: false,
+        });
         roundtrip(Msg::Nack {
             frame_seq: 421,
             shards: vec![3, 7, 11],

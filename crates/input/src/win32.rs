@@ -23,7 +23,7 @@ impl Injector {
         self.inputs.clear();
         match event {
             InputEvent::Key { scancode, down } => {
-                self.push_key(*scancode as u16, *down);
+                self.push_key(*scancode, *down);
             }
             InputEvent::MouseMove(MousePos::Abs { x, y }) => {
                 self.push_mouse(
@@ -75,18 +75,24 @@ impl Injector {
         self.flush()
     }
 
-    fn push_key(&mut self, scancode: u16, down: bool) {
-        let flags = if down {
+    /// `scancode` bit16 marks E0-prefixed (extended) keys — arrows,
+    /// right modifiers, numpad enter/divide — matching the convention
+    /// the Android client uses in its keyCode map.
+    fn push_key(&mut self, scancode: u32, down: bool) {
+        let mut flags = if down {
             KEYEVENTF_SCANCODE
         } else {
             KEYEVENTF_SCANCODE | KEYEVENTF_KEYUP
         };
+        if scancode & 0x10000 != 0 {
+            flags |= KEYEVENTF_EXTENDEDKEY;
+        }
         self.inputs.push(INPUT {
             r#type: INPUT_KEYBOARD,
             Anonymous: INPUT_0 {
                 ki: KEYBDINPUT {
                     wVk: VIRTUAL_KEY(0),
-                    wScan: scancode,
+                    wScan: (scancode & 0xffff) as u16,
                     dwFlags: flags,
                     time: 0,
                     dwExtraInfo: 0,

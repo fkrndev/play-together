@@ -144,9 +144,11 @@ fn host_start(
     state: State<'_, HostState>,
     pin: String,
     name: String,
+    allow_kbd: bool,
+    allow_pad: bool,
 ) -> Result<(), String> {
     state
-        .start(&app, &pin, &name, SIGNALING)
+        .start(&app, &pin, &name, SIGNALING, allow_kbd, allow_pad)
         .map_err(|e| e.to_string())
 }
 

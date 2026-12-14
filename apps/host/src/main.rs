@@ -95,6 +95,12 @@ struct Args {
     #[arg(long, requires = "stream")]
     vdd: bool,
 
+    /// Input channels clients may use: `kbd` (mouse, keyboard, text)
+    /// and/or `pad` (virtual gamepad). Comma-separated or repeated;
+    /// default allows both.
+    #[arg(long, value_delimiter = ',', default_value = "kbd,pad")]
+    allow: Vec<String>,
+
     /// Testing aid: drop this percent of video datagrams before send,
     /// simulating WAN loss. FEC absorbs what it can; clients should
     /// detect the rest and resync via IDR requests.
@@ -293,6 +299,17 @@ async fn main() -> Result<()> {
         std::thread::spawn(move || audio_loop(v));
     }
 
+    let allow = InputAllow {
+        kbd: args.allow.iter().any(|a| a == "kbd"),
+        pad: args.allow.iter().any(|a| a == "pad"),
+    };
+    for a in &args.allow {
+        if a != "kbd" && a != "pad" && a != "none" {
+            anyhow::bail!("unknown --allow channel {a:?} (expected kbd|pad|none)");
+        }
+    }
+    tracing::info!(kbd = allow.kbd, pad = allow.pad, "client input channels");
+
     let pair = Arc::new(PairCfg {
         pin: args.pin.clone(),
         host_fp: id.fingerprint,
@@ -308,7 +325,9 @@ async fn main() -> Result<()> {
         let recent = recent_shards.clone();
         let fps = args.fps;
         tokio::spawn(async move {
-            if let Err(e) = serve(inc, viewers, idr, pair, roster, dims, fps, recent).await {
+            if let Err(e) =
+                serve(inc, viewers, idr, pair, roster, dims, fps, recent, allow).await
+            {
                 tracing::warn!("session ended: {e:#}");
             }
         });
@@ -316,8 +335,17 @@ async fn main() -> Result<()> {
     Ok(())
 }
 
-/// Decode input frames off the stream and replay them locally.
-async fn inject_loop(rx: pt_transport::InputReceiver) {
+/// Which input channels the host accepts from clients, set by `--allow`.
+#[derive(Clone, Copy)]
+struct InputAllow {
+    kbd: bool,
+    pad: bool,
+}
+
+/// Decode input frames off the stream and replay them locally. Events
+/// outside the granted channels are dropped before reaching SendInput
+/// or the pad pool — the grant is enforced here, not trusted to clients.
+async fn inject_loop(rx: pt_transport::InputReceiver, allow: InputAllow) {
     let mut injector = match pt_input::Injector::new() {
         Ok(i) => i,
         Err(e) => {
@@ -330,6 +358,11 @@ async fn inject_loop(rx: pt_transport::InputReceiver) {
         match rx.recv().await {
             Ok(Some(frame)) => {
                 if let Some(ev) = pt_input::decode_event(&frame) {
+                    let needs_pad =
+                        matches!(ev, pt_protocol::input::InputEvent::Gamepad { .. });
+                    if needs_pad && !allow.pad || !needs_pad && !allow.kbd {
+                        continue;
+                    }
                     if let pt_protocol::input::InputEvent::Gamepad {
                         pad,
                         buttons,
@@ -427,6 +460,7 @@ async fn serve(
     stream_dims: Arc<Mutex<Option<(u32, u32, u8)>>>,
     fps: u32,
     recent: RecentShards,
+    allow: InputAllow,
 ) -> Result<()> {
     let conn = Connection::new(inc.await.context("handshake")?);
     let remote = conn.remote_address();
@@ -488,6 +522,17 @@ async fn serve(
             .encode(),
         )
         .await?;
+    // Tell the client which input surfaces it may use so it can show
+    // only those controls; enforcement itself lives in `inject_loop`.
+    control
+        .send(
+            &pt_protocol::Msg::InputGrants {
+                kbd: allow.kbd,
+                pad: allow.pad,
+            }
+            .encode(),
+        )
+        .await?;
     // `SessionStart` follows once the producer knows its dims (≤5 s).
     {
         let control = control.clone();
@@ -531,7 +576,7 @@ async fn serve(
     let conn_in = conn.clone();
     tokio::spawn(async move {
         match conn_in.accept_input().await {
-            Ok(rx) => inject_loop(rx).await,
+            Ok(rx) => inject_loop(rx, allow).await,
             Err(e) => tracing::debug!("input stream: {e:#}"),
         }
     });

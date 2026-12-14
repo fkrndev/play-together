@@ -21,14 +21,29 @@ public final class PtNative {
     /** Stream codec: 0=h264, 1=hevc, -1 until the host announces it. */
     public static native int nativeCodec(long h);
 
+    /**
+     * Host input grants, bitmask: bit0 = mouse+keyboard, bit1 = gamepad.
+     * Defaults to 0x3 until the host's InputGrants message arrives.
+     */
+    public static native int nativeGrants(long h);
+
     /** PS/2 set-1 scancode key state. */
     public static native void nativeKey(long h, int scancode, boolean down);
 
     /** Absolute pointer position, normalized 0..65535. */
     public static native void nativeMouseAbs(long h, int x, int y);
 
+    /** Relative pointer delta — touchpad-style movement. */
+    public static native void nativeMouseRel(long h, int dx, int dy);
+
+    /** Unicode text (soft keyboard input; host replays as unicode keys). */
+    public static native void nativeText(long h, String text);
+
     /** Mouse button index 0..7, pressed/released. */
     public static native void nativeMouseButton(long h, int button, boolean down);
+
+    /** Scroll wheel in ±120-per-notch units (positive dy = up). */
+    public static native void nativeWheel(long h, int dx, int dy);
 
     /** XInput-style pad state: 16-bit buttons, 0..255 triggers, ±32767 sticks. */
     public static native void nativeGamepad(
