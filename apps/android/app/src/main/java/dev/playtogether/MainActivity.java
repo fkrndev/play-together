@@ -191,14 +191,11 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
 
         modePadBtn = iconBtn(R.drawable.ic_gamepad, v -> setMode(MODE_PAD));
         modeMouseBtn = iconBtn(R.drawable.ic_mouse, v -> setMode(MODE_MOUSE));
-        subModeBtn = modeBtn("⇄", v -> {
-            mouseMode = mouseMode == TouchPad.MODE_REL
-                    ? TouchPad.MODE_ABS : TouchPad.MODE_REL;
-            touchPad.setMode(mouseMode);
-            subModeBtn.setText(
-                    mouseMode == TouchPad.MODE_REL ? "touchpad" : "sentuh langsung");
-        });
-        subModeBtn.setText("touchpad");
+        subModeBtn = modeBtn("touchpad", this::showSubModeMenu);
+        subModeBtn.setBackground(strokedPill(0x33FFFFFF, 0x55FFFFFF, 16));
+        subModeBtn.setCompoundDrawablesWithIntrinsicBounds(
+                0, 0, R.drawable.ic_chevron_down, 0);
+        subModeBtn.setCompoundDrawablePadding(dp(4));
         kbdBtn = iconBtn(R.drawable.ic_keyboard, v -> toggleKeyboard());
         modeBar.addView(modePadBtn);
         modeBar.addView(modeMouseBtn);
@@ -477,6 +474,28 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     private void setMode(int mode) {
         controlMode = mode;
         applyControls();
+    }
+
+    /** Dropdown to pick the pointer style — reads as a real menu, not a label. */
+    private void showSubModeMenu(View anchor) {
+        android.view.ContextThemeWrapper dark =
+                new android.view.ContextThemeWrapper(
+                        this, android.R.style.Theme_Material);
+        android.widget.PopupMenu menu =
+                new android.widget.PopupMenu(dark, anchor);
+        menu.getMenu().add(0, TouchPad.MODE_REL, 0, "Touchpad")
+                .setChecked(mouseMode == TouchPad.MODE_REL);
+        menu.getMenu().add(0, TouchPad.MODE_ABS, 0, "Sentuh langsung")
+                .setChecked(mouseMode == TouchPad.MODE_ABS);
+        menu.getMenu().setGroupCheckable(0, true, true);
+        menu.setOnMenuItemClickListener(item -> {
+            mouseMode = item.getItemId();
+            touchPad.setMode(mouseMode);
+            subModeBtn.setText(mouseMode == TouchPad.MODE_REL
+                    ? "touchpad" : "sentuh langsung");
+            return true;
+        });
+        menu.show();
     }
 
     private void toggleKeyboard() {
