@@ -84,11 +84,17 @@ impl HostState {
             argv.push("--allow".to_string());
             argv.push(allow.to_string());
         }
-        let mut child = Command::new(&exe)
-            .args(&argv)
+        let mut cmd = Command::new(&exe);
+        cmd.args(&argv)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
+            .stderr(Stdio::piped());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
+        }
+        let mut child = cmd
             .spawn()
             .with_context(|| format!("spawn {}", exe.display()))?;
         let job = Job::create_assign(child.id())?;

@@ -93,12 +93,18 @@ fn spawn_engine(app: &AppHandle) -> Result<Engine> {
     let pipe_name = format!("pt-engine-{}", std::process::id());
     tracing::info!(exe = %exe.display(), pipe = pipe_name, "spawning engine");
 
-    let child = Command::new(&exe)
-        .args(["--ipc", &pipe_name])
+    let mut cmd = Command::new(&exe);
+    cmd.args(["--ipc", &pipe_name])
         .stdin(Stdio::null())
         // Engine logs to its own stderr — inherit so `tauri dev` shows both.
         .stderr(Stdio::inherit())
-        .stdout(Stdio::null())
+        .stdout(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
+    }
+    let child = cmd
         .spawn()
         .with_context(|| format!("spawn {}", exe.display()))?;
 

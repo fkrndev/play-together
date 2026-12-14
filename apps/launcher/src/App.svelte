@@ -107,8 +107,8 @@
       await invoke("host_start", {
         pin: hostPin,
         name: name || "pc",
-        allow_kbd: allowKbd,
-        allow_pad: allowPad,
+        allowKbd,
+        allowPad,
       });
     } catch (e) {
       hostError = String(e);
@@ -273,10 +273,17 @@
           {/if}
         </div>
       {/if}
+    {:else if hostPhase === "starting"}
+      <!-- ============ MODE HOST: STARTING ============ -->
+      <div class="card live center">
+        <span class="spinner"></span>
+        <h2>Menyalakan berbagi…</h2>
+        <p class="dim">mendaftarkan PC ini — biasanya beberapa detik</p>
+      </div>
     {:else}
       <!-- ============ MODE HOST LIVE ============ -->
       <div class="card live">
-        <h2>{hostPhase === "starting" ? "Menyalakan…" : "PC ini sedang dibagikan"}</h2>
+        <h2>PC ini sedang dibagikan</h2>
         <p class="dim">Suruh teman pilih <b>Gabung ke teman</b>, lalu masukkan:</p>
         <div class="share-code">
           <div>
@@ -430,9 +437,24 @@
     align-items: center;
     gap: 8px;
     align-self: center;
-  }
-  .copy {
     border-radius: 8px;
+  }
+  .spinner {
+    width: 30px;
+    height: 30px;
+    border-radius: 50%;
+    border: 3px solid var(--border);
+    border-top-color: var(--accent);
+    animation: spin 0.8s linear infinite;
+  }
+  @keyframes spin {
+    to { transform: rotate(360deg); }
+  }
+  .live.center {
+    align-items: center;
+    text-align: center;
+    padding: 34px 18px;
+    gap: 10px;
   }
   .grants input[type="checkbox"] {
     accent-color: var(--accent);
