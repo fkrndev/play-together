@@ -65,10 +65,13 @@ cargo build --release -p pt-launcher
 
 ### Android client
 
+The APK ships `armeabi-v7a`, `arm64-v8a`, and `x86_64` (many entry-level
+devices run 32-bit Android) — build **all three** ABIs or a stale `.so`
+silently packages in:
+
 ```bash
-cargo ndk -t arm64-v8a build -p pt-android
-cp target/aarch64-linux-android/release/libpt_android.so \
-   target/android-jni/arm64-v8a/
+cargo ndk -t armeabi-v7a -t arm64-v8a -t x86_64 \
+    -o target/android-jni build --release -p pt-android
 cd apps/android && gradle assembleDebug
 ```
 
