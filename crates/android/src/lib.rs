@@ -93,6 +93,12 @@ struct Stats {
     /// `InputGrants` bitmask (bit0 = kbd, bit1 = pad). Defaults to both —
     /// older hosts never send the message.
     grants: i64,
+    /// Smoothed RTT from the QUIC connection, refreshed by the drive loop.
+    rtt_ms: i64,
+    /// AUs delivered over the last ~1s window (user-facing FPS).
+    fps: i64,
+    aus_mark: u64,
+    mark_at: Option<std::time::Instant>,
 }
 
 impl Stats {
@@ -475,7 +481,11 @@ pub extern "system" fn Java_dev_playtogether_PtNative_nativeConnect(
                     need_idr = true;
                     resync = true;
                 }
-                stats.lock().unwrap().aus += 1;
+                {
+                    let mut st = stats.lock().unwrap();
+                    st.aus += 1;
+                    st.rtt_ms = conn.rtt().as_millis() as i64;
+                }
             }
         }
     });
@@ -555,6 +565,39 @@ pub extern "system" fn Java_dev_playtogether_PtNative_nativeStats(
             })
         })
         .unwrap_or_else(|| "closed".into());
+    env.new_string(s).map(|o| o.into_raw()).unwrap_or_default()
+}
+
+/// `String perf(long h)` — `"<fps> <rtt_ms>"`, the only numbers the UI
+/// shows; `stats()` stays for logcat debugging.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_playtogether_PtNative_nativePerf(
+    env: JNIEnv,
+    _c: JClass,
+    h: jlong,
+) -> jstring {
+    let s = sessions()
+        .lock()
+        .ok()
+        .and_then(|m| {
+            m.get(&h).map(|s| {
+                let mut st = s.stats.lock().unwrap();
+                let now = std::time::Instant::now();
+                if let Some(at) = st.mark_at {
+                    let dt = now.duration_since(at).as_secs_f64();
+                    if dt >= 0.8 {
+                        st.fps = ((st.aus - st.aus_mark) as f64 / dt).round() as i64;
+                        st.aus_mark = st.aus;
+                        st.mark_at = Some(now);
+                    }
+                } else {
+                    st.aus_mark = st.aus;
+                    st.mark_at = Some(now);
+                }
+                format!("{} {}", st.fps, st.rtt_ms)
+            })
+        })
+        .unwrap_or_else(|| "0 0".into());
     env.new_string(s).map(|o| o.into_raw()).unwrap_or_default()
 }
 

@@ -752,9 +752,13 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     private final Runnable statsTick = new Runnable() {
         @Override public void run() {
             if (session != 0) {
-                statsView.setText(PtNative.nativeStats(session)
-                        + "  a_in=" + aIn + " a_out=" + aOut + " a_pcm=" + aPcm
+                // Full counters go to logcat; users only see fps + latency.
+                android.util.Log.i("pt",
+                        PtNative.nativeStats(session)
+                        + " a_in=" + aIn + " a_out=" + aOut + " a_pcm=" + aPcm
                         + " [" + aFmt + "]");
+                String[] p = PtNative.nativePerf(session).split(" ");
+                statsView.setText(p[0] + " fps · " + p[1] + " ms");
                 int g = PtNative.nativeGrants(session);
                 if (g != grants) {
                     grants = g;

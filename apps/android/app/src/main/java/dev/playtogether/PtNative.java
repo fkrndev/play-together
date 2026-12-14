@@ -15,8 +15,11 @@ public final class PtNative {
     /** Next Opus packet, or null on timeout/close. */
     public static native byte[] nativeNextAudio(long h, int timeoutMs);
 
-    /** Counters + session info as a short string. */
+    /** Counters + session info as a short string (logcat debug only). */
     public static native String nativeStats(long h);
+
+    /** User-facing perf: "<fps> <rtt_ms>" — the only numbers shown on screen. */
+    public static native String nativePerf(long h);
 
     /** Stream codec: 0=h264, 1=hevc, -1 until the host announces it. */
     public static native int nativeCodec(long h);
