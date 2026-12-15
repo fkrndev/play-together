@@ -460,6 +460,9 @@ struct Viewer {
     conn: Connection,
     control: pt_transport::SharedControl,
     stats: Arc<Mutex<Option<pt_session::Report>>>,
+    /// Last (sent, lost) QUIC path counters — windowed loss for viewers
+    /// that never send `ClientStats` (Android).
+    prev_path: Arc<Mutex<(u64, u64)>>,
 }
 
 type Viewers = Arc<Mutex<Vec<Viewer>>>;
@@ -609,6 +612,7 @@ async fn serve(
         conn: conn.clone(),
         control: control.clone(),
         stats: Arc::new(Mutex::new(None)),
+        prev_path: Arc::new(Mutex::new((0, 0))),
     };
     let stats = viewer.stats.clone();
     viewers.lock().unwrap().push(viewer);
@@ -1227,7 +1231,24 @@ fn stream_loop(
             // playable for the weakest link.
             let mut worst: Option<pt_session::Report> = None;
             for c in v.iter() {
-                if let Some(r) = *c.stats.lock().unwrap() {
+                let report = c.stats.lock().unwrap().or_else(|| {
+                    // No ClientStats sender (Android): derive a report
+                    // from QUIC path stats — otherwise a slow viewer
+                    // looks healthy and the stream keeps overrunning it.
+                    let p = c.conn.stats().path;
+                    let mut prev = c.prev_path.lock().unwrap();
+                    let ds = p.sent_packets.saturating_sub(prev.0);
+                    let dl = p.lost_packets.saturating_sub(prev.1);
+                    *prev = (p.sent_packets, p.lost_packets);
+                    (ds > 0).then(|| pt_session::Report {
+                        rtt_ms: p.rtt.as_secs_f32() * 1000.0,
+                        loss_permille: ((dl * 1000) / ds.max(1)).min(1000) as u16,
+                        decode_ms: 0.0,
+                        bitrate_kbps: 0,
+                        latency_ms: 0.0,
+                    })
+                });
+                if let Some(r) = report {
                     let w = worst.get_or_insert(r);
                     w.rtt_ms = w.rtt_ms.max(r.rtt_ms);
                     w.loss_permille = w.loss_permille.max(r.loss_permille);
