@@ -3,7 +3,7 @@
   import { listen } from "@tauri-apps/api/event";
   import { onMount, onDestroy } from "svelte";
   import {
-    Play, Monitor, Gamepad2, Keyboard, Copy, Settings, RefreshCw,
+    Monitor, Gamepad2, Keyboard, Copy, Settings, RefreshCw,
   } from "@lucide/svelte";
 
   // ---- engine (join side) ---------------------------------------------
@@ -211,7 +211,7 @@
 <div class="app">
   <!-- ============ SIDEBAR (Parsec-style icon rail) ============ -->
   <nav class="rail">
-    <span class="rail-logo"><Play size={16} fill="#fff" strokeWidth={0} /></span>
+    <img class="rail-logo" src="/icon.png" alt="Play Together" />
     <button
       class="rail-btn"
       class:on={page === "computers"}
@@ -236,6 +236,10 @@
       <h1>Computers</h1>
       <p class="sub">
         Hubungkan ke PC kamu atau PC teman dalam mode desktop latensi rendah.
+        <button class="reload" onclick={scan} disabled={scanning}>
+          <RefreshCw size={12} />
+          {scanning ? "mencari…" : "Reload"}
+        </button>
       </p>
 
       <div class="shelf">
@@ -296,12 +300,11 @@
       <div class="joinbar">
         <input
           bind:value={code}
-          placeholder="kode dari teman atau ip:port"
+          placeholder={joinPath === "lan"
+            ? "langsung ke ip:port — LAN"
+            : "kode dari teman atau ip:port — WAN CONNECTION"}
         />
         <input class="pin" bind:value={pin} placeholder="PIN" />
-        <span class="path" class:lan={joinPath === "lan"}>
-          {joinPath === "lan" ? "via LAN" : "via internet"}
-        </span>
         {#if state === "connected" || state === "connecting"}
           <button class="danger join" onclick={disconnect}>
             {state === "connecting" ? "Batal" : "Putuskan"}
@@ -404,14 +407,9 @@
     gap: 6px;
   }
   .rail-logo {
-    width: 32px;
-    height: 32px;
-    border-radius: 50%;
-    background: var(--accent);
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    color: #fff;
+    width: 36px;
+    height: 36px;
+    border-radius: 9px;
     margin-bottom: 14px;
   }
   .rail-btn {
@@ -454,6 +452,27 @@
     color: var(--text-dim);
     font-size: 13px;
     margin: 6px 0 20px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .reload {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    background: transparent;
+    border: none;
+    color: var(--accent);
+    font-size: 12px;
+    cursor: pointer;
+    padding: 4px 6px;
+    border-radius: 6px;
+  }
+  .reload:hover {
+    background: #151d2b;
+  }
+  .reload:disabled {
+    color: var(--text-dim);
   }
 
   /* ---- computer shelf ---- */
