@@ -78,6 +78,13 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     private int padTpl = PadOverlay.TPL_PS;
     private boolean kbdVisible = false;
 
+    // LAN hosts discovered via NSD — serviceName (= host_id) →
+    // [display name, ip:port], refreshed into `lanList` rows.
+    private LinearLayout lanList;
+    private LanScan lanScan;
+    private final java.util.LinkedHashMap<String, String[]> lanHosts =
+            new java.util.LinkedHashMap<>();
+
     // Overlay pad state, kept separate from the physical pad so neither
     // wipes the other — emitted reports merge both.
     private int ovrButtons, ovrLt, ovrRt, ovrLx, ovrLy, ovrRx, ovrRy;
@@ -323,6 +330,16 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         errView.setGravity(android.view.Gravity.CENTER);
         card.addView(errView, margin(dp(0), dp(12), dp(0), 0));
 
+        TextView lanLabel = fieldLabel("PERANGKAT DI LAN");
+        lanLabel.setPadding(0, dp(18), 0, 0);
+        homePanel.addView(lanLabel, new LinearLayout.LayoutParams(
+                cardW, LinearLayout.LayoutParams.WRAP_CONTENT));
+        lanList = new LinearLayout(this);
+        lanList.setOrientation(LinearLayout.VERTICAL);
+        homePanel.addView(lanList, new LinearLayout.LayoutParams(
+                cardW, LinearLayout.LayoutParams.WRAP_CONTENT));
+        refreshLanList();
+
         if (!land) {
             TextView foot = new TextView(this);
             foot.setText("input: sentuh di luar kontrol = mouse");
@@ -348,6 +365,17 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                 hostField.getText().toString().trim(),
                 pinField.getText().toString().trim()));
 
+        lanScan = new LanScan(this, handler, new LanScan.Listener() {
+            public void onHost(String key, String name, String addr) {
+                lanHosts.put(key, new String[]{name, addr});
+                refreshLanList();
+            }
+            public void onLost(String key) {
+                if (lanHosts.remove(key) != null) refreshLanList();
+            }
+        });
+        lanScan.start();
+
         // Headless hook: `am start -e connect <addr> -e pin <pin>` where
         // <addr> is `host:port` (direct) or `host_id@signaling:port` (WAN).
         String autoAddr = getIntent().getStringExtra("connect");
@@ -362,6 +390,51 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     }
 
     // ---- ui helpers -------------------------------------------------
+
+    /** One row per discovered LAN host: name + a join shortcut. */
+    private void refreshLanList() {
+        lanList.removeAllViews();
+        if (lanHosts.isEmpty()) {
+            TextView empty = new TextView(this);
+            empty.setText("mencari host di jaringan ini…");
+            empty.setTextSize(12);
+            empty.setTextColor(0xFF5B6674);
+            lanList.addView(empty, margin(0, dp(8), 0, 0));
+            return;
+        }
+        for (java.util.Map.Entry<String, String[]> e : lanHosts.entrySet()) {
+            String[] h = e.getValue();
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(android.view.Gravity.CENTER_VERTICAL);
+            row.setBackground(strokedPill(0xFF151D2B, 0xFF2A3648, 14));
+            row.setPadding(dp(14), dp(6), dp(8), dp(6));
+            TextView name = new TextView(this);
+            name.setText(h[0]);
+            name.setTextColor(0xFFE8EDF2);
+            name.setTextSize(14);
+            name.setSingleLine(true);
+            row.addView(name, new LinearLayout.LayoutParams(
+                    0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+            Button join = new Button(this);
+            join.setText("JOIN");
+            join.setTextSize(12);
+            join.setTypeface(null, android.graphics.Typeface.BOLD);
+            join.setTextColor(0xFFFFFFFF);
+            join.setAllCaps(false);
+            join.setMinHeight(dp(36));
+            join.setMinimumHeight(dp(36));
+            join.setPadding(dp(16), 0, dp(16), 0);
+            join.setBackground(connectBg());
+            String addr = h[1];
+            join.setOnClickListener(v -> {
+                hostField.setText(addr);
+                startSession(addr, pinField.getText().toString().trim());
+            });
+            row.addView(join);
+            lanList.addView(row, margin(0, dp(8), 0, 0));
+        }
+    }
 
     private int dp(int v) {
         return (int) (v * getResources().getDisplayMetrics().density + 0.5f);
@@ -1128,6 +1201,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
 
     @Override
     protected void onDestroy() {
+        if (lanScan != null) lanScan.stop();
         running = false;
         if (session != 0) {
             PtNative.nativeClose(session);
