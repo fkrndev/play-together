@@ -73,8 +73,8 @@ public class PadOverlay extends View {
         Bitmap bmp;
     }
     private final Btn[] btns = new Btn[12];
-    private final Bitmap bmpDpad;
-    private final Bitmap bmpLStick, bmpRStick;
+    private Bitmap bmpDpad;
+    private Bitmap bmpLStick, bmpRStick;
     private final RectF dpadZone = new RectF();  // whole cross; quadrant decides bit
     private int dpadBits = 0;
     private int w, h, mind;
@@ -87,9 +87,7 @@ public class PadOverlay extends View {
         super(ctx);
         fill.setStyle(Paint.Style.FILL);
         stroke.setStyle(Paint.Style.STROKE);
-        bmpDpad = res(R.drawable.pad_dpad);
-        bmpLStick = res(R.drawable.pad_lstick);
-        bmpRStick = res(R.drawable.pad_rstick);
+        applySkinBitmaps();
         for (int i = 0; i < btns.length; i++) btns[i] = new Btn();
     }
 
@@ -99,9 +97,17 @@ public class PadOverlay extends View {
     public void setTemplate(int t) {
         if (t == template) return;
         template = t;
+        applySkinBitmaps();
         for (Btn b : btns)
             if (b.rect != null) b.bmp = iconFor(b.key);
         postInvalidate();
+    }
+
+    private void applySkinBitmaps() {
+        boolean ps = template == TPL_PS;
+        bmpDpad = res(ps ? R.drawable.pad_ps_dpad : R.drawable.pad_dpad);
+        bmpLStick = res(ps ? R.drawable.pad_ps_lstick : R.drawable.pad_lstick);
+        bmpRStick = res(ps ? R.drawable.pad_ps_rstick : R.drawable.pad_rstick);
     }
 
     private void btn(int i, float l, float t, float r, float b, int key,
@@ -119,8 +125,27 @@ public class PadOverlay extends View {
     }
 
     private Bitmap iconFor(int key) {
-        if (template == TPL_PS) return psIcon(key);
-        return res(xboxRes(key));
+        return res(template == TPL_PS ? psRes(key) : xboxRes(key));
+    }
+
+    // PS prompts: Xelu "Controller Prompts" PS5 series (CC0) — cross/
+    // circle/square/triangle keycaps, L1/L2/R1/R2, Share/Options for
+    // back/start, stick clicks for L3/R3.
+    private static int psRes(int key) {
+        switch (key) {
+            case IC_LT: return R.drawable.pad_ps_l2;
+            case IC_RT: return R.drawable.pad_ps_r2;
+            case IC_LB: return R.drawable.pad_ps_l1;
+            case IC_RB: return R.drawable.pad_ps_r1;
+            case IC_BACK: return R.drawable.pad_ps_share;
+            case IC_L3: return R.drawable.pad_ps_l3;
+            case IC_R3: return R.drawable.pad_ps_r3;
+            case IC_START: return R.drawable.pad_ps_options;
+            case IC_Y: return R.drawable.pad_ps_triangle;
+            case IC_X: return R.drawable.pad_ps_square;
+            case IC_B: return R.drawable.pad_ps_circle;
+            default: return R.drawable.pad_ps_cross;
+        }
     }
 
     private static int xboxRes(int key) {
@@ -138,79 +163,6 @@ public class PadOverlay extends View {
             case IC_B: return R.drawable.pad_b;
             default: return R.drawable.pad_a;
         }
-    }
-
-    // ---- PlayStation prompts, drawn to a bitmap --------------------
-    // Face keys are the classic colored outlines; shoulders/meta are
-    // white text labels (L1/L2/R1/R2, SELECT, START).
-
-    private Bitmap psIcon(int key) {
-        switch (key) {
-            case IC_A: return psShape(0xFF3B82F6, 'x');   // cross, blue
-            case IC_B: return psShape(0xFFEF5350, 'o');   // circle, red
-            case IC_X: return psShape(0xFFEC6FA8, 's');   // square, pink
-            case IC_Y: return psShape(0xFF4ADE80, 't');   // triangle, green
-            case IC_LT: return psText("L2");
-            case IC_RT: return psText("R2");
-            case IC_LB: return psText("L1");
-            case IC_RB: return psText("R1");
-            case IC_BACK: return psText("SELECT");
-            case IC_START: return psText("START");
-            case IC_L3: return psText("L3");
-            default: return psText("R3");
-        }
-    }
-
-    private Bitmap psShape(int color, char shape) {
-        int s = 128;
-        Bitmap bmp = Bitmap.createBitmap(s, s, Bitmap.Config.ARGB_8888);
-        Canvas c = new Canvas(bmp);
-        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
-        p.setColor(color);
-        p.setStyle(Paint.Style.STROKE);
-        p.setStrokeWidth(s * 0.11f);
-        p.setStrokeCap(Paint.Cap.ROUND);
-        p.setStrokeJoin(Paint.Join.ROUND);
-        float lo = s * 0.28f, hi = s * 0.72f, mid = s * 0.5f;
-        switch (shape) {
-            case 'x':
-                c.drawLine(lo, lo, hi, hi, p);
-                c.drawLine(lo, hi, hi, lo, p);
-                break;
-            case 'o':
-                c.drawCircle(mid, mid, (hi - lo) / 2f, p);
-                break;
-            case 's':
-                c.drawRect(lo, lo, hi, hi, p);
-                break;
-            default: // 't'
-                android.graphics.Path tri = new android.graphics.Path();
-                tri.moveTo(mid, lo);
-                tri.lineTo(hi, hi);
-                tri.lineTo(lo, hi);
-                tri.close();
-                c.drawPath(tri, p);
-        }
-        return bmp;
-    }
-
-    private Bitmap psText(String s) {
-        int size = 128;
-        Bitmap bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
-        Canvas c = new Canvas(bmp);
-        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
-        p.setColor(0xFFFFFFFF);
-        p.setTextAlign(Paint.Align.CENTER);
-        p.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
-        float ts = size * 0.30f;
-        p.setTextSize(ts);
-        while (p.measureText(s) > size * 0.92f) {
-            ts *= 0.88f;
-            p.setTextSize(ts);
-        }
-        float y = size / 2f - (p.descent() + p.ascent()) / 2f;
-        c.drawText(s, size / 2f, y, p);
-        return bmp;
     }
 
     @Override
