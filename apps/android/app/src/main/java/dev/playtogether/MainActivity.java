@@ -285,7 +285,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
             row.setOrientation(LinearLayout.HORIZONTAL);
             LinearLayout colH = new LinearLayout(this);
             colH.setOrientation(LinearLayout.VERTICAL);
-            colH.addView(fieldLabel("HOST"));
+            colH.addView(fieldLabel("KODE"));
             colH.addView(hostField, margin(dp(0), dp(6), dp(0), 0));
             LinearLayout.LayoutParams colLp = new LinearLayout.LayoutParams(
                     0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
@@ -300,7 +300,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
             row.addView(colP, colPp);
             card.addView(row, margin(dp(0), 0, dp(0), dp(14)));
         } else {
-            card.addView(fieldLabel("HOST"));
+            card.addView(fieldLabel("KODE"));
             card.addView(hostField, margin(dp(0), dp(6), dp(0), dp(14)));
             card.addView(fieldLabel("PIN"));
             card.addView(pinField, margin(dp(0), dp(6), dp(0), dp(18)));
