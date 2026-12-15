@@ -588,11 +588,39 @@ async fn watch(
     // Mid-stream joins need an IDR before the decoder can start.
     control.send(&Msg::RequestIdr.encode()).await?;
 
-    // Control reader: host broadcasts (roster, stream params, errors)
-    // arrive here; echoes of our own messages are ignored.
+    // Shared text clipboard: watcher thread reports local copies →
+    // control channel; inbound clips are applied locally (SyncState
+    // suppresses the round-trip echo both ways).
+    let clip_state = std::sync::Arc::new(pt_clipboard::SyncState::new());
+    {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+        let state = clip_state.clone();
+        std::thread::spawn(move || {
+            // Session channel closed → stop polling (reconnect gets a
+            // fresh watcher instead of stacking dead pollers).
+            pt_clipboard::watch(&state, move |t| tx.send(t).is_ok());
+        });
+        let control = control.clone();
+        tokio::spawn(async move {
+            while let Some(text) = rx.recv().await {
+                if control
+                    .send(&Msg::Clipboard { text: text.clone() }.encode())
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+                tracing::info!(len = text.len(), "clipboard → host");
+            }
+        });
+    }
+
+    // Control reader: host broadcasts (roster, stream params, errors,
+    // clipboard) arrive here; echoes of our own messages are ignored.
     {
         let control = control.clone();
         let stream = stream.clone();
+        let clip = clip_state.clone();
         tokio::spawn(async move {
             while let Ok(Some(frame)) = control.recv().await {
                 if let Ok(m) = Msg::decode(&frame) {
@@ -604,6 +632,10 @@ async fn watch(
                     } = m
                     {
                         stream.set(codec, width, height);
+                    }
+                    if let Msg::Clipboard { ref text } = m {
+                        clip.apply_remote(text);
+                        tracing::info!(len = text.len(), "clipboard ← host");
                     }
                     log_control(&m);
                     if matches!(m, Msg::Error { .. }) {

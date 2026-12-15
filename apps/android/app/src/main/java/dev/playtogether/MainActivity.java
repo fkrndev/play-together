@@ -1,6 +1,8 @@
 package dev.playtogether;
 
 import android.app.Activity;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.media.MediaCodec;
 import android.media.MediaCodecInfo;
 import android.media.MediaFormat;
@@ -56,6 +58,9 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     private volatile String aFmt = "?";
     private Thread videoThread;
     private Thread audioThread;
+    private Thread clipThread;
+    // Last clipboard text seen/applied — suppresses send↔apply loops.
+    private volatile String lastClip = "";
     private final Handler handler = new Handler(Looper.getMainLooper());
 
     // ---- control modes -----------------------------------------------
@@ -572,6 +577,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
             });
             startVideo(h);
             startAudio(h);
+            startClipboard(h);
             handler.post(statsTick);
         }).start();
     }
@@ -589,6 +595,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         phyLt = phyRt = phyLx = phyLy = phyRx = phyRy = 0;
         controlMode = -1;
         grants = 0x3;
+        lastClip = "";
         handler.post(this::applyControls);
         homeScroll.setVisibility(View.VISIBLE);
         waveView.setVisibility(View.VISIBLE);
@@ -771,6 +778,65 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
             }
         });
         audioThread.start();
+    }
+
+    // ---- shared text clipboard --------------------------------------
+
+    /**
+     * Clipboard bridge while a session runs: inbound host clips arrive
+     * via nativeClipboard (take-once) and are set on the system
+     * clipboard; local copies are polled and pushed to the host.
+     * `lastClip` suppresses the send↔apply loop both ways.
+     */
+    private void startClipboard(long h) {
+        final ClipboardManager cm =
+                (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+        clipThread = new Thread(() -> {
+            // Absorb the pre-session clip so only CHANGES during the
+            // session are pushed — joining must not dump whatever the
+            // user had lying on the device clipboard to the host.
+            try {
+                if (cm.hasPrimaryClip()) {
+                    ClipData c0 = cm.getPrimaryClip();
+                    if (c0 != null && c0.getItemCount() > 0
+                            && c0.getItemAt(0).getText() != null) {
+                        lastClip = c0.getItemAt(0).getText().toString();
+                    }
+                }
+            } catch (Exception ignored) {}
+            while (running) {
+                String remote = PtNative.nativeClipboard(h);
+                if (remote != null && !remote.isEmpty()
+                        && !remote.equals(lastClip)) {
+                    lastClip = remote;
+                    handler.post(() -> cm.setPrimaryClip(
+                            ClipData.newPlainText("play-together", remote)));
+                    // The set lands on the main thread — give it a beat
+                    // so the read below can't push our own clip back.
+                    try { Thread.sleep(250); } catch (InterruptedException e) { return; }
+                    continue;
+                }
+                try {
+                    if (cm.hasPrimaryClip()) {
+                        ClipData clip = cm.getPrimaryClip();
+                        if (clip != null && clip.getItemCount() > 0) {
+                            CharSequence t = clip.getItemAt(0).getText();
+                            if (t != null) {
+                                String s = t.toString();
+                                if (!s.isEmpty() && !s.equals(lastClip)) {
+                                    lastClip = s;
+                                    PtNative.nativeSendClipboard(h, s);
+                                }
+                            }
+                        }
+                    }
+                } catch (Exception e) {
+                    android.util.Log.w("pt", "clipboard read: " + e);
+                }
+                try { Thread.sleep(700); } catch (InterruptedException e) { return; }
+            }
+        });
+        clipThread.start();
     }
 
     // ---- stats ------------------------------------------------------

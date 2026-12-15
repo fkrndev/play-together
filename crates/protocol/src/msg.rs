@@ -126,6 +126,10 @@ pub enum Msg {
     /// gamepad. Sent after `AssignPlayer`; absent means everything is
     /// allowed (older hosts never send it).
     InputGrants { kbd: bool, pad: bool },
+    /// either side: shared clipboard text (UTF-8). Sent whenever the
+    /// local clipboard changes; the receiver applies it and relays it
+    /// to the other side's peers. Text only — no files or images.
+    Clipboard { text: String },
     /// either side: orderly shutdown.
     Goodbye { reason: String },
     /// host → client: hard failure, then close.
@@ -216,6 +220,9 @@ impl Msg {
             Self::InputGrants { kbd, pad } => {
                 w.u8(0x0f).bool(*kbd).bool(*pad);
             }
+            Self::Clipboard { text } => {
+                w.u8(0x10).str(text);
+            }
             Self::Goodbye { reason } => {
                 w.u8(0x0a).str(reason);
             }
@@ -288,6 +295,9 @@ impl Msg {
             0x0f => Self::InputGrants {
                 kbd: r.bool()?,
                 pad: r.bool()?,
+            },
+            0x10 => Self::Clipboard {
+                text: r.str()?.to_owned(),
             },
             0x0a => Self::Goodbye {
                 reason: r.str()?.to_owned(),
@@ -371,6 +381,9 @@ mod tests {
         roundtrip(Msg::Nack {
             frame_seq: 421,
             shards: vec![3, 7, 11],
+        });
+        roundtrip(Msg::Clipboard {
+            text: "hello clipboard —  🎮".into(),
         });
         roundtrip(Msg::Goodbye {
             reason: "bye".into(),

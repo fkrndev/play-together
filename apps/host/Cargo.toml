@@ -28,6 +28,7 @@ pt-signaling.workspace = true
 quinn.workspace = true
 bytes.workspace = true
 pt-discovery.workspace = true
+pt-clipboard.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.61", features = [

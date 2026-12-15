@@ -113,6 +113,11 @@ struct Args {
     /// stream start (Windows 11 / build 20348+).
     #[arg(long, requires = "stream", value_name = "PID|EXE")]
     exclude_audio: Option<String>,
+
+    /// Target video bitrate in Mbps — also the ABR ceiling, so a low
+    /// value caps quality permanently rather than letting ABR climb.
+    #[arg(long, default_value = "8", requires = "stream", value_parser = clap::value_parser!(f64))]
+    bitrate: f64,
 }
 
 #[tokio::main]
@@ -299,6 +304,7 @@ async fn main() -> Result<()> {
             fps: args.fps,
             codec: want_codec,
             drop_pct: args.drop_pct,
+            bitrate: (args.bitrate * 1e6) as u64,
         };
         let recent = recent_shards.clone();
         std::thread::spawn(move || stream_loop(cfg, v, idr, dims, recent));
@@ -324,6 +330,25 @@ async fn main() -> Result<()> {
         devices_path,
         known: Mutex::new(args.known_devices.clone()),
     });
+
+    // Shared text clipboard: a watcher thread reports local copies, an
+    // async task fans them out to every client; client clips coming in
+    // are applied locally and relayed to the other viewers.
+    let clip_state = Arc::new(pt_clipboard::SyncState::new());
+    {
+        let state = clip_state.clone();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+        std::thread::spawn(move || {
+            pt_clipboard::watch(&state, move |t| tx.send(t).is_ok());
+        });
+        let v = viewers.clone();
+        tokio::spawn(async move {
+            while let Some(text) = rx.recv().await {
+                broadcast(&v, &pt_protocol::Msg::Clipboard { text }).await;
+            }
+        });
+    }
+
     while let Some(inc) = ep.accept().await {
         let viewers = viewers.clone();
         let idr = idr_request.clone();
@@ -331,10 +356,12 @@ async fn main() -> Result<()> {
         let roster = roster.clone();
         let dims = stream_dims.clone();
         let recent = recent_shards.clone();
+        let clip = clip_state.clone();
         let fps = args.fps;
         tokio::spawn(async move {
             if let Err(e) =
-                serve(inc, viewers, idr, pair, roster, dims, fps, recent, allow).await
+                serve(inc, viewers, idr, pair, roster, dims, fps, recent, allow, clip)
+                    .await
             {
                 tracing::warn!("session ended: {e:#}");
             }
@@ -469,6 +496,7 @@ async fn serve(
     fps: u32,
     recent: RecentShards,
     allow: InputAllow,
+    clip: Arc<pt_clipboard::SyncState>,
 ) -> Result<()> {
     let conn = Connection::new(inc.await.context("handshake")?);
     let remote = conn.remote_address();
@@ -642,6 +670,15 @@ async fn serve(
                     };
                     let _ = control.send(&reply.encode()).await;
                 }
+                // Shared clipboard: apply locally, then relay to every
+                // viewer — including the sender, whose own watcher
+                // suppresses the round-trip echo. `continue` skips the
+                // generic echo below since broadcast already covered it.
+                Ok(pt_protocol::Msg::Clipboard { text }) => {
+                    clip.apply_remote(&text);
+                    broadcast(&viewers, &pt_protocol::Msg::Clipboard { text }).await;
+                    continue;
+                }
                 _ => {}
             }
             control.send(&frame).await?;
@@ -749,6 +786,8 @@ struct StreamCfg {
     codec: u8,
     /// `--drop-pct` — simulated WAN loss for resilience testing.
     drop_pct: f32,
+    /// `--bitrate` target/cap in bps.
+    bitrate: u64,
 }
 
 /// Token-bucket send pacer — spreads frame bursts to the path's
@@ -838,9 +877,11 @@ fn stream_loop(
         fps,
         codec,
         drop_pct,
+        bitrate,
     } = cfg;
-
-    const BITRATE: u64 = 8_000_000;
+    // --bitrate is both the starting point and the ABR ceiling: a
+    // quality cap means "never exceed", not "start there and climb".
+    let bitrate_cap = bitrate.max(1_500_000);
     // Static source: resubmit the cached frame at this rate so the MFT
     // keeps emitting and a forced IDR still applies quickly.
     const KEEPALIVE: std::time::Duration = std::time::Duration::from_millis(250);
@@ -887,7 +928,7 @@ fn stream_loop(
     let mut sharder = pt_fec::Sharder::new();
     // 1.5 Mbps floor: below that 720p+ looks mushy anyway — rather
     // drop frames than encode unwatchable video.
-    let mut abr = pt_session::AbrController::new(BITRATE, 1_500_000, 20_000_000);
+    let mut abr = pt_session::AbrController::new(bitrate_cap, 1_500_000, bitrate_cap);
     // xorshift64 for --drop-pct shard dropping.
     let mut rng: u64 = 0x9E3779B97F4A7C15 ^ (wall_us() | 1);
     let mut last_abr = std::time::Instant::now();
@@ -927,6 +968,11 @@ fn stream_loop(
     // encoder — a forced IDR sits in the MFT's lookahead until enough
     // inputs push it out.
     let mut idr_pending = false;
+    // Set when an IDR was explicitly requested (join, RequestIdr): the
+    // next keyframe's shards get doubled sends and skip the pacer —
+    // first-frame latency hinges on that one frame landing intact,
+    // and a big IDR burst is exactly what the token bucket strangles.
+    let mut boost_idr = false;
     tracing::info!(?source, "stream producer started");
 
     loop {
@@ -935,6 +981,7 @@ fn stream_loop(
         let want_idr = idr_request.swap(false, std::sync::atomic::Ordering::Relaxed);
         if want_idr {
             idr_pending = true;
+            boost_idr = true;
         }
         let frame: Option<Submit> = match source {
             VideoSource::Synthetic => {
@@ -1074,8 +1121,8 @@ fn stream_loop(
                 let enc_device = want_device.as_ref();
                 let make = |dev: Option<&windows::Win32::Graphics::Direct3D11::ID3D11Device>| {
                     match codec {
-                        1 => pt_encoder::h265(w, h, fps, BITRATE, dev),
-                        _ => pt_encoder::h264(w, h, fps, BITRATE, dev),
+                        1 => pt_encoder::h265(w, h, fps, bitrate_cap, dev),
+                        _ => pt_encoder::h264(w, h, fps, bitrate_cap, dev),
                     }
                 };
                 enc = match make(enc_device) {
@@ -1092,7 +1139,7 @@ fn stream_loop(
                     }
                     Err(e) if codec == 1 => {
                         tracing::warn!("hevc encoder: {e:#} — falling back to h264");
-                        match pt_encoder::h264(w, h, fps, BITRATE, enc_device) {
+                        match pt_encoder::h264(w, h, fps, bitrate_cap, enc_device) {
                             Ok(e) => {
                                 *dims_out.lock().unwrap() = Some((w, h, 0));
                                 Some(e)
@@ -1107,7 +1154,7 @@ fn stream_loop(
                         tracing::warn!("hw encoder: {e:#} — software fallback");
                         gpu_ok = false;
                         gpu_pipe = None;
-                        match pt_encoder::h264(w, h, fps, BITRATE, None) {
+                        match pt_encoder::h264(w, h, fps, bitrate_cap, None) {
                             Ok(e) => {
                                 *dims_out.lock().unwrap() = Some((w, h, 0));
                                 Some(e)
@@ -1285,6 +1332,11 @@ fn stream_loop(
                         // by shard_idx — including ones simulated-loss
                         // skips below, since NACKs ask for exactly those.
                         let frame_seq = shards.first().map(|s| s.frame_seq).unwrap_or(0);
+                        // Requested keyframes are precious: double-send
+                        // every shard and bypass the pacer so one
+                        // lossy burst can't stall the client's decoder
+                        // for another request round-trip.
+                        let boosted = au.keyframe && std::mem::take(&mut boost_idr);
                         let mut cache: Vec<bytes::Bytes> = vec![bytes::Bytes::new(); shards.len()];
                         for shard in shards {
                             let bytes: bytes::Bytes = shard.encode().into();
@@ -1300,7 +1352,7 @@ fn stream_loop(
                                     continue;
                                 }
                             }
-                            if !pacer.allow(bytes.len()) {
+                            if !boosted && !pacer.allow(bytes.len()) {
                                 // Over the path's sustainable rate —
                                 // drop now; the NACK cache can still
                                 // serve it if the client asks.
@@ -1311,14 +1363,17 @@ fn stream_loop(
                                 // Drop-new instead of letting a full
                                 // send buffer evict committed (older,
                                 // more valuable) queued shards.
-                                if bytes.len() > c.conn.datagram_send_buffer_space() {
-                                    n_buf += 1;
-                                    continue;
-                                }
-                                match c.conn.send_datagram(bytes.clone()) {
-                                    Ok(()) => n_dg += 1,
-                                    Err(e) => {
-                                        tracing::warn!("send_datagram: {e:#}");
+                                let reps = if boosted { 2 } else { 1 };
+                                for _ in 0..reps {
+                                    if bytes.len() > c.conn.datagram_send_buffer_space() {
+                                        n_buf += 1;
+                                        break;
+                                    }
+                                    match c.conn.send_datagram(bytes.clone()) {
+                                        Ok(()) => n_dg += 1,
+                                        Err(e) => {
+                                            tracing::warn!("send_datagram: {e:#}");
+                                        }
                                     }
                                 }
                             }

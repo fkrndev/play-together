@@ -119,6 +119,8 @@ struct PtSession {
     control: pt_transport::SharedControl,
     stats: Arc<Mutex<Stats>>,
     close: Arc<AtomicBool>,
+    /// Host→client clipboard text awaiting Java pickup (take-once slot).
+    clip_in: Arc<Mutex<Option<String>>>,
 }
 
 static SESSIONS: OnceLock<Mutex<HashMap<jlong, PtSession>>> = OnceLock::new();
@@ -238,6 +240,7 @@ pub extern "system" fn Java_dev_playtogether_PtNative_nativeConnect(
         control,
         stats: Arc::new(Mutex::new(Stats::new())),
         close: Arc::new(AtomicBool::new(false)),
+        clip_in: Arc::new(Mutex::new(None)),
     };
     let id = NEXT_ID.fetch_add(1, Ordering::Relaxed) as jlong;
 
@@ -247,6 +250,7 @@ pub extern "system" fn Java_dev_playtogether_PtNative_nativeConnect(
     let stats = sess.stats.clone();
     let close = sess.close.clone();
     let ctrl = sess.control.clone();
+    let clip_in = sess.clip_in.clone();
     sessions().lock().unwrap().insert(id, sess);
 
     // Input pump thread.
@@ -290,6 +294,11 @@ pub extern "system" fn Java_dev_playtogether_PtNative_nativeConnect(
                         Ok(Msg::InputGrants { kbd, pad }) => {
                             stats.lock().unwrap().grants =
                                 (kbd as i64) | ((pad as i64) << 1);
+                        }
+                        // Shared clipboard: park host text for the Java
+                        // poller (take-once slot — latest wins).
+                        Ok(Msg::Clipboard { text }) => {
+                            *clip_in.lock().unwrap() = Some(text);
                         }
                         _ => {}
                     },
@@ -784,6 +793,51 @@ pub extern "system" fn Java_dev_playtogether_PtNative_nativeText(
         return;
     }
     send_input(h, InputEvent::Text(text));
+}
+
+/// `String clipboard(long h)` — take the next host→client clipboard
+/// text (null when none). Take-once: each clip is delivered once.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_playtogether_PtNative_nativeClipboard(
+    env: JNIEnv,
+    _c: JClass,
+    h: jlong,
+) -> jstring {
+    let t = sessions()
+        .lock()
+        .ok()
+        .and_then(|m| m.get(&h).map(|s| s.clip_in.lock().unwrap().take()))
+        .flatten();
+    match t {
+        Some(t) => env.new_string(t).map(|o| o.into_raw()).unwrap_or_default(),
+        None => JString::default().into_raw(),
+    }
+}
+
+/// `void sendClipboard(long h, String text)` — client→host clipboard
+/// push (the host applies it and relays to the other viewers).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_playtogether_PtNative_nativeSendClipboard(
+    mut env: JNIEnv,
+    _c: JClass,
+    h: jlong,
+    s: JString,
+) {
+    let Ok(text) = env.get_string(&s).map(String::from) else {
+        return;
+    };
+    if text.is_empty() {
+        return;
+    }
+    let ctrl = sessions()
+        .lock()
+        .ok()
+        .and_then(|m| m.get(&h).map(|s| s.control.clone()));
+    if let Some(ctrl) = ctrl {
+        runtime().spawn(async move {
+            let _ = ctrl.send(&Msg::Clipboard { text }.encode()).await;
+        });
+    }
 }
 
 /// `void requestIdr(long h)` — asks the host for a keyframe.

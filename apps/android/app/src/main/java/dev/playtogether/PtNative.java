@@ -52,6 +52,12 @@ public final class PtNative {
     public static native void nativeGamepad(
             long h, int buttons, int lt, int rt, int lx, int ly, int rx, int ry);
 
+    /** Take the next host→client clipboard text; null when none pending. */
+    public static native String nativeClipboard(long h);
+
+    /** Push local clipboard text to the host (relayed to other viewers). */
+    public static native void nativeSendClipboard(long h, String text);
+
     /** Last connect failure detail, "" when none. */
     public static native String nativeLastError();
 

@@ -147,9 +147,19 @@ fn host_start(
     allow_kbd: bool,
     allow_pad: bool,
     mute_app: Option<String>,
+    quality: Option<String>,
 ) -> Result<(), String> {
     state
-        .start(&app, &pin, &name, SIGNALING, allow_kbd, allow_pad, mute_app.as_deref())
+        .start(
+            &app,
+            &pin,
+            &name,
+            SIGNALING,
+            allow_kbd,
+            allow_pad,
+            mute_app.as_deref(),
+            quality.as_deref(),
+        )
         .map_err(|e| e.to_string())
 }
 

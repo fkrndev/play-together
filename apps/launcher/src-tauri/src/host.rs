@@ -52,6 +52,7 @@ impl HostState {
         allow_kbd: bool,
         allow_pad: bool,
         mute_app: Option<&str>,
+        quality: Option<&str>,
     ) -> Result<()> {
         let mut guard = self.inner.lock().map_err(|_| anyhow!("state poisoned"))?;
         if let Some(h) = guard.as_mut() {
@@ -88,6 +89,21 @@ impl HostState {
         if let Some(app_name) = mute_app.filter(|s| !s.is_empty()) {
             argv.push("--exclude-audio".to_string());
             argv.push(app_name.to_string());
+        }
+        // Quality preset → host --bitrate (Mbps cap) / --fps. "seimbang"
+        // is the engine default (8 Mbps / 30 fps) — omit to keep argv minimal.
+        let (mbps, fps) = match quality.unwrap_or("seimbang") {
+            "hemat" => (Some("3"), Some("30")),
+            "tajam" => (Some("15"), Some("60")),
+            _ => (None, None),
+        };
+        if let Some(m) = mbps {
+            argv.push("--bitrate".to_string());
+            argv.push(m.to_string());
+        }
+        if let Some(f) = fps {
+            argv.push("--fps".to_string());
+            argv.push(f.to_string());
         }
         let mut cmd = Command::new(&exe);
         cmd.args(&argv)

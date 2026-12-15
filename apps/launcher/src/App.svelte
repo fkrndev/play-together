@@ -34,6 +34,7 @@
   let allowPad = $state(true);
   let audioApps = $state([]);
   let muteApp = $state("");
+  let quality = $state("seimbang");
 
   // ---- navigation ------------------------------------------------------
   let page = $state("computers"); // computers | settings
@@ -174,6 +175,7 @@
         allowKbd,
         allowPad,
         muteApp: muteApp || null,
+        quality,
       });
     } catch (e) {
       hostError = String(e);
@@ -422,6 +424,14 @@
             {#each audioApps as a}
               <option value={a.name}>{a.name}</option>
             {/each}
+          </select>
+        </label>
+        <label>
+          kualitas video
+          <select bind:value={quality}>
+            <option value="hemat">hemat — 3 Mbps · 30 fps</option>
+            <option value="seimbang">seimbang — 8 Mbps · 30 fps</option>
+            <option value="tajam">tajam — 15 Mbps · 60 fps</option>
           </select>
         </label>
       </div>

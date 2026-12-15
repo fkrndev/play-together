@@ -27,6 +27,7 @@ pt-signaling.workspace = true
 pt-ipc.workspace = true
 quinn.workspace = true
 pt-discovery.workspace = true
+pt-clipboard.workspace = true
 
 [target.'cfg(target_os = "windows")'.dependencies]
 gilrs = "0.11.2"

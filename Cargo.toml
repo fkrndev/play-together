@@ -39,6 +39,7 @@ pt-fec = { path = "crates/fec" }
 pt-metrics = { path = "crates/metrics" }
 pt-security = { path = "crates/security" }
 pt-ipc = { path = "crates/ipc" }
+pt-clipboard = { path = "crates/clipboard" }
 
 # Shared external deps (versions aligned with the audited references)
 anyhow = "1"

@@ -3869,6 +3869,7 @@ dependencies = [
  "clap",
  "gilrs",
  "pt-audio",
+ "pt-clipboard",
  "pt-decoder",
  "pt-discovery",
  "pt-fec",
@@ -3889,6 +3890,14 @@ dependencies = [
  "tracing-subscriber",
  "windows 0.61.3",
  "winit",
+]
+
+[[package]]
+name = "pt-clipboard"
+version = "0.1.0"
+dependencies = [
+ "tracing",
+ "windows 0.61.3",
 ]
 
 [[package]]
@@ -3960,6 +3969,7 @@ dependencies = [
  "clap",
  "pt-audio",
  "pt-capture",
+ "pt-clipboard",
  "pt-discovery",
  "pt-encoder",
  "pt-fec",
