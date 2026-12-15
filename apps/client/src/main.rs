@@ -79,6 +79,11 @@ struct Args {
     #[arg(long)]
     pin: Option<String>,
 
+    /// Opt out of the shared text clipboard — never watch the local
+    /// clipboard and never apply remote clips.
+    #[arg(long)]
+    no_clipboard: bool,
+
     /// Serve a launcher over the named pipe `\\.\pipe\<name>` instead of
     /// running a session from CLI args. Session config (incl. the PIN)
     /// arrives as JSON Lines — secrets never hit the command line.
@@ -117,6 +122,7 @@ async fn main() -> Result<()> {
         identity_dir: args
             .identity_dir
             .map(|p| p.to_string_lossy().into_owned()),
+        no_clipboard: args.no_clipboard,
     };
     run_session(&cfg, None).await
 }
@@ -271,6 +277,7 @@ async fn run_session(cfg: &SessionConfig, out: Option<Outlet>) -> Result<()> {
             pad_pick,
             clock_offset,
             stream,
+            cfg.no_clipboard,
         )
         .await?;
         emit(&FromEngine::state(SessionState::Disconnected));
@@ -581,6 +588,7 @@ async fn watch(
     pad_pick: Option<usize>,
     clock_offset: i64,
     stream: StreamInfo,
+    no_clipboard: bool,
 ) -> Result<()> {
     use pt_decoder::Decoder;
     use pt_protocol::datagram::Datagram;
@@ -590,9 +598,10 @@ async fn watch(
 
     // Shared text clipboard: watcher thread reports local copies →
     // control channel; inbound clips are applied locally (SyncState
-    // suppresses the round-trip echo both ways).
+    // suppresses the round-trip echo both ways). `--no-clipboard`
+    // parks the watcher and drops inbound clips.
     let clip_state = std::sync::Arc::new(pt_clipboard::SyncState::new());
-    {
+    if !no_clipboard {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
         let state = clip_state.clone();
         std::thread::spawn(move || {
@@ -634,8 +643,10 @@ async fn watch(
                         stream.set(codec, width, height);
                     }
                     if let Msg::Clipboard { ref text } = m {
-                        clip.apply_remote(text);
-                        tracing::info!(len = text.len(), "clipboard ← host");
+                        if !no_clipboard {
+                            clip.apply_remote(text);
+                            tracing::info!(len = text.len(), "clipboard ← host");
+                        }
                     }
                     log_control(&m);
                     if matches!(m, Msg::Error { .. }) {

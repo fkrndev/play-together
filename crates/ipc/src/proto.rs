@@ -32,6 +32,9 @@ pub struct SessionConfig {
     pub pin: Option<String>,
     #[serde(default)]
     pub identity_dir: Option<String>,
+    /// Opt out of the shared text clipboard (both directions).
+    #[serde(default)]
+    pub no_clipboard: bool,
 }
 
 fn default_name() -> String {
@@ -52,6 +55,7 @@ impl Default for SessionConfig {
             pad_index: None,
             pin: None,
             identity_dir: None,
+            no_clipboard: false,
         }
     }
 }

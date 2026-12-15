@@ -118,6 +118,11 @@ struct Args {
     /// value caps quality permanently rather than letting ABR climb.
     #[arg(long, default_value = "8", requires = "stream", value_parser = clap::value_parser!(f64))]
     bitrate: f64,
+
+    /// Disable the shared text clipboard: the host clipboard is never
+    /// watched or written, and client clips aren't relayed either.
+    #[arg(long)]
+    no_clipboard: bool,
 }
 
 #[tokio::main]
@@ -334,8 +339,10 @@ async fn main() -> Result<()> {
     // Shared text clipboard: a watcher thread reports local copies, an
     // async task fans them out to every client; client clips coming in
     // are applied locally and relayed to the other viewers.
+    // `--no-clipboard` parks the watcher and turns inbound clips into
+    // no-ops in `serve`.
     let clip_state = Arc::new(pt_clipboard::SyncState::new());
-    {
+    if !args.no_clipboard {
         let state = clip_state.clone();
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
         std::thread::spawn(move || {
@@ -356,7 +363,7 @@ async fn main() -> Result<()> {
         let roster = roster.clone();
         let dims = stream_dims.clone();
         let recent = recent_shards.clone();
-        let clip = clip_state.clone();
+        let clip = (!args.no_clipboard).then(|| clip_state.clone());
         let fps = args.fps;
         tokio::spawn(async move {
             if let Err(e) =
@@ -496,7 +503,7 @@ async fn serve(
     fps: u32,
     recent: RecentShards,
     allow: InputAllow,
-    clip: Arc<pt_clipboard::SyncState>,
+    clip: Option<Arc<pt_clipboard::SyncState>>,
 ) -> Result<()> {
     let conn = Connection::new(inc.await.context("handshake")?);
     let remote = conn.remote_address();
@@ -674,9 +681,13 @@ async fn serve(
                 // viewer — including the sender, whose own watcher
                 // suppresses the round-trip echo. `continue` skips the
                 // generic echo below since broadcast already covered it.
+                // `--no-clipboard` drops the message entirely.
                 Ok(pt_protocol::Msg::Clipboard { text }) => {
-                    clip.apply_remote(&text);
-                    broadcast(&viewers, &pt_protocol::Msg::Clipboard { text }).await;
+                    if let Some(clip) = &clip {
+                        clip.apply_remote(&text);
+                        broadcast(&viewers, &pt_protocol::Msg::Clipboard { text })
+                            .await;
+                    }
                     continue;
                 }
                 _ => {}
