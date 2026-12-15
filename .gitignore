@@ -8,3 +8,5 @@ build/
 
 # externalBin payloads — copied from target/release before tauri build
 apps/launcher/src-tauri/binaries/
+apps/android/keystore.properties
+apps/android/*.jks
