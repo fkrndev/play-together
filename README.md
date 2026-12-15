@@ -20,6 +20,11 @@ host PC ──register──▶ signaling server (rendezvous)
 - Pairing uses a 4-digit PIN through SPAKE2; trusted devices skip the PIN.
 - Hosts are identified by an **8-character code** (e.g. `u5nuuadh`)
   derived from their identity key — no IP addresses, no port forwarding.
+- Text clipboards sync both ways while a session runs (host ⇄ every
+  client). One app's audio can be excluded from the shared stream
+  (`--exclude-audio`, Windows 11+) while the host still hears it.
+- Host flags worth knowing: `--bitrate <Mbps>` (target + ABR cap),
+  `--fps`, `--codec h264|hevc`, `--allow kbd,pad`, `--exclude-audio`.
 
 ## Components
 
