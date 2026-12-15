@@ -154,9 +154,7 @@
     } catch (e) {
       lastError = String(e);
     }
-    invoke("audio_apps")
-      .then((apps) => (audioApps = apps))
-      .catch(() => {});
+    refreshAudioApps();
     scan(); // fill the LAN shelf on open
     stopWaves = startWaves(bg);
   });
@@ -167,6 +165,14 @@
   });
 
   // ---- actions ---------------------------------------------------------
+  // WASAPI sessions appear lazily — an app only shows up after it has
+  // made a sound — so re-enumerate whenever the picker is opened.
+  function refreshAudioApps() {
+    invoke("audio_apps")
+      .then((apps) => (audioApps = apps))
+      .catch(() => {});
+  }
+
   async function startHost() {
     hostError = "";
     hostPeers = 0;
@@ -424,7 +430,7 @@
         </div>
         <label>
           bisukan audio dari (teman tidak dengar, kamu tetap dengar)
-          <select bind:value={muteApp}>
+          <select bind:value={muteApp} onfocus={refreshAudioApps}>
             <option value="">tidak ada</option>
             {#each audioApps as a}
               <option value={a.name}>{a.name}</option>
