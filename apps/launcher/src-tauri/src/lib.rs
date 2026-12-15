@@ -146,10 +146,25 @@ fn host_start(
     name: String,
     allow_kbd: bool,
     allow_pad: bool,
+    mute_app: Option<String>,
 ) -> Result<(), String> {
     state
-        .start(&app, &pin, &name, SIGNALING, allow_kbd, allow_pad)
+        .start(&app, &pin, &name, SIGNALING, allow_kbd, allow_pad, mute_app.as_deref())
         .map_err(|e| e.to_string())
+}
+
+/// Processes currently holding an audio session — feeds the
+/// "block voice from" picker in the share card.
+#[tauri::command]
+fn audio_apps() -> Vec<pt_audio::capture::AudioApp> {
+    #[cfg(windows)]
+    {
+        pt_audio::capture::audio_apps().unwrap_or_default()
+    }
+    #[cfg(not(windows))]
+    {
+        Vec::new()
+    }
 }
 
 #[tauri::command]
@@ -198,6 +213,7 @@ pub fn run() {
             set_streaming,
             host_start,
             host_stop,
+            audio_apps,
         ])
         .setup(|app| {
             let handle = app.handle().clone();

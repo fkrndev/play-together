@@ -32,6 +32,8 @@
   // Channels the host lets guests use.
   let allowKbd = $state(true);
   let allowPad = $state(true);
+  let audioApps = $state([]);
+  let muteApp = $state("");
 
   let unlisten = [];
 
@@ -92,6 +94,9 @@
     } catch (e) {
       lastError = String(e);
     }
+    invoke("audio_apps")
+      .then((apps) => (audioApps = apps))
+      .catch(() => {});
   });
 
   onDestroy(() => unlisten.forEach((u) => u()));
@@ -109,6 +114,7 @@
         name: name || "pc",
         allowKbd,
         allowPad,
+        muteApp: muteApp || null,
       });
     } catch (e) {
       hostError = String(e);
@@ -215,6 +221,15 @@
               gamepad
             </label>
           </div>
+          <label class="mute">
+            bisukan audio dari (teman tidak dengar, kamu tetap dengar)
+            <select bind:value={muteApp}>
+              <option value="">tidak ada</option>
+              {#each audioApps as a}
+                <option value={a.name}>{a.name}</option>
+              {/each}
+            </select>
+          </label>
           <button class="wide" onclick={startHost}>MULAI BERBAGI</button>
           {#if hostError}<p class="error">{hostError}</p>{/if}
         </div>

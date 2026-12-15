@@ -2,17 +2,24 @@
 //! shared mode with AUDCLNT_STREAMFLAGS_LOOPBACK captures "what's
 //! playing" (pattern: tether-audio windows backend).
 
+use std::sync::mpsc;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
+use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
+use windows::core::PWSTR;
 use windows::Win32::Media::Audio::*;
 use windows::Win32::Media::KernelStreaming::WAVE_FORMAT_EXTENSIBLE;
 use windows::Win32::Media::Multimedia::{KSDATAFORMAT_SUBTYPE_IEEE_FLOAT, WAVE_FORMAT_IEEE_FLOAT};
 use windows::Win32::System::Com::{
     CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
 };
-use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
+use windows::Win32::System::Threading::{
+    CreateEventW, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    QueryFullProcessImageNameW, WaitForSingleObject,
+};
+use windows::core::{Interface, implement};
 
 use crate::codec::SAMPLE_RATE;
 
@@ -29,19 +36,52 @@ pub struct LoopbackCapture {
 
 impl LoopbackCapture {
     pub fn new() -> Result<Self> {
+        Self::open(None)
+    }
+
+    /// Capture the output mix minus one process tree (needs Windows 11 /
+    /// build 20348+). Falls back to the full mix if the API is missing
+    /// or the target is already gone — a dead exclusion must never
+    /// silence the whole stream.
+    pub fn new_excluding(pid: u32) -> Result<Self> {
+        Self::open(Some(pid))
+    }
+
+    fn open(exclude_pid: Option<u32>) -> Result<Self> {
         unsafe {
             // S_FALSE (already initialized) is fine.
             let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-            let enumerator: IMMDeviceEnumerator =
-                CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
-                    .context("MMDeviceEnumerator")?;
-            let device = enumerator
-                .GetDefaultAudioEndpoint(eRender, eConsole)
-                .context("default render endpoint")?;
-            let client: IAudioClient = device
-                .Activate(CLSCTX_ALL, None)
-                .context("activate IAudioClient")?;
-            let format = client.GetMixFormat().context("mix format")?;
+            let (client, process_loopback) = match exclude_pid {
+                Some(pid) => match activate_process_loopback(pid) {
+                    Ok(c) => (c, true),
+                    Err(e) => {
+                        tracing::warn!(
+                            "process loopback for pid {pid} failed ({e:#}); \
+                             capturing the full mix instead"
+                        );
+                        (default_render_client()?, false)
+                    }
+                },
+                None => (default_render_client()?, false),
+            };
+            // GetMixFormat is E_NOTIMPL on the virtual process-loopback
+            // device — it is documented as fixed 48 kHz float32 stereo.
+            // Real endpoints report their own mix format.
+            let owned_fmt;
+            let format = if process_loopback {
+                owned_fmt = WAVEFORMATEX {
+                    wFormatTag: WAVE_FORMAT_IEEE_FLOAT as u16,
+                    nChannels: 2,
+                    nSamplesPerSec: 48_000,
+                    nAvgBytesPerSec: 48_000 * 2 * 4,
+                    nBlockAlign: 2 * 4,
+                    wBitsPerSample: 32,
+                    cbSize: 0,
+                };
+                &owned_fmt as *const WAVEFORMATEX
+            } else {
+                client.GetMixFormat().context("mix format")?
+            };
             let fmt = &*format;
             let mix_rate = fmt.nSamplesPerSec;
             let mix_channels = fmt.nChannels;
@@ -57,10 +97,21 @@ impl LoopbackCapture {
             }
 
             let event = CreateEventW(None, false, false, None).context("CreateEventW")?;
+            // Process loopback needs AUTOCONVERTPCM: the virtual device
+            // has no negotiable mix format, so the engine converts to
+            // whatever we ask for. Harmless on the real endpoint path.
+            let flags = AUDCLNT_STREAMFLAGS_LOOPBACK
+                | AUDCLNT_STREAMFLAGS_EVENTCALLBACK
+                | if process_loopback {
+                    AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM
+                        | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY
+                } else {
+                    0
+                };
             client
                 .Initialize(
                     AUDCLNT_SHAREMODE_SHARED,
-                    AUDCLNT_STREAMFLAGS_LOOPBACK | AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
+                    flags,
                     200_000, // 20 ms buffer, in 100 ns units
                     0,
                     format,
@@ -136,6 +187,155 @@ impl Drop for LoopbackCapture {
 #[allow(dead_code)]
 unsafe fn free_format(format: *const WAVEFORMATEX) {
     unsafe { CoTaskMemFree(Some(format as _)) };
+}
+
+/// IAudioClient on the default render endpoint (full system mix).
+unsafe fn default_render_client() -> Result<IAudioClient> {
+    unsafe {
+        let enumerator: IMMDeviceEnumerator =
+            CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
+                .context("MMDeviceEnumerator")?;
+        let device = enumerator
+            .GetDefaultAudioEndpoint(eRender, eConsole)
+            .context("default render endpoint")?;
+        device
+            .Activate(CLSCTX_ALL, None)
+            .context("activate IAudioClient")
+    }
+}
+
+/// Completion handler for the async activation — just ferries the
+/// operation back over a channel so the caller can block on it.
+#[implement(IActivateAudioInterfaceCompletionHandler)]
+struct ActivateCompletion(mpsc::Sender<()>);
+
+impl IActivateAudioInterfaceCompletionHandler_Impl for ActivateCompletion_Impl {
+    fn ActivateCompleted(
+        &self,
+        _operation: windows::core::Ref<'_, IActivateAudioInterfaceAsyncOperation>,
+    ) -> windows::core::Result<()> {
+        let _ = self.0.send(());
+        Ok(())
+    }
+}
+
+/// Activate an IAudioClient on the virtual process-loopback device in
+/// exclude mode: the returned client captures every render stream
+/// except `pid`'s (and its children's). The PROPVARIANT carrying the
+/// activation params is a VT_BLOB laid out by hand — the windows-crate
+/// PROPVARIANT is opaque, and the buffer must outlive the async call.
+unsafe fn activate_process_loopback(pid: u32) -> Result<IAudioClient> {
+    unsafe {
+        let params = AUDIOCLIENT_ACTIVATION_PARAMS {
+            ActivationType: AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK,
+            Anonymous: AUDIOCLIENT_ACTIVATION_PARAMS_0 {
+                ProcessLoopbackParams: AUDIOCLIENT_PROCESS_LOOPBACK_PARAMS {
+                    TargetProcessId: pid,
+                    ProcessLoopbackMode:
+                        PROCESS_LOOPBACK_MODE_EXCLUDE_TARGET_PROCESS_TREE,
+                },
+            },
+        };
+        // PROPVARIANT { vt = VT_BLOB, blob = { cbSize, pBlobData } } —
+        // 24 bytes on x64: u16 vt + 6 reserved, u32 cbSize at +8,
+        // pointer at +16.
+        let mut prop_buf = [0u8; 24];
+        prop_buf[0..2].copy_from_slice(&65u16.to_le_bytes()); // VT_BLOB
+        prop_buf[8..12].copy_from_slice(
+            &(std::mem::size_of::<AUDIOCLIENT_ACTIVATION_PARAMS>() as u32)
+                .to_le_bytes(),
+        );
+        prop_buf[16..24].copy_from_slice(
+            &(&params as *const AUDIOCLIENT_ACTIVATION_PARAMS as usize)
+                .to_le_bytes(),
+        );
+        let propvar = prop_buf.as_ptr() as *const PROPVARIANT;
+
+        let (tx, rx) = mpsc::channel();
+        let handler: IActivateAudioInterfaceCompletionHandler =
+            ActivateCompletion(tx).into();
+        let operation = ActivateAudioInterfaceAsync(
+            VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK,
+            &IAudioClient::IID,
+            Some(propvar),
+            &handler,
+        )
+        .context("ActivateAudioInterfaceAsync")?;
+        rx.recv_timeout(Duration::from_secs(10))
+            .context("activation timed out")?;
+
+        let mut hr = windows::core::HRESULT::default();
+        let mut obj: Option<windows::core::IUnknown> = None;
+        operation
+            .GetActivateResult(&mut hr, &mut obj)
+            .context("GetActivateResult")?;
+        hr.ok().context("process loopback activation failed")?;
+        obj.context("activation returned no object")?
+            .cast::<IAudioClient>()
+            .context("object is not IAudioClient")
+    }
+}
+
+/// A process currently holding an audio session on the default output.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct AudioApp {
+    pub pid: u32,
+    pub name: String,
+}
+
+/// Processes that can emit sound right now — one row per PID, skipping
+/// system sessions (pid 0, e.g. audiodg). Feeds the host's
+/// "mute this app" picker.
+pub fn audio_apps() -> Result<Vec<AudioApp>> {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let enumerator: IMMDeviceEnumerator =
+            CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
+                .context("MMDeviceEnumerator")?;
+        let device = enumerator
+            .GetDefaultAudioEndpoint(eRender, eConsole)
+            .context("default render endpoint")?;
+        let manager: IAudioSessionManager2 = device
+            .Activate(CLSCTX_ALL, None)
+            .context("IAudioSessionManager2")?;
+        let sessions = manager.GetSessionEnumerator().context("sessions")?;
+        let count = sessions.GetCount().context("session count")?;
+        let mut seen = std::collections::BTreeMap::new();
+        for i in 0..count {
+            let Ok(control) = sessions.GetSession(i) else { continue };
+            let Ok(control2) = control.cast::<IAudioSessionControl2>() else {
+                continue;
+            };
+            let Ok(pid) = control2.GetProcessId() else { continue };
+            if pid == 0 || seen.contains_key(&pid) {
+                continue;
+            }
+            if let Some(name) = process_name(pid) {
+                seen.insert(pid, AudioApp { pid, name });
+            }
+        }
+        Ok(seen.into_values().collect())
+    }
+}
+
+/// Base name of a process's image ("Discord.exe"), or None if the
+/// process is gone / not queryable.
+fn process_name(pid: u32) -> Option<String> {
+    unsafe {
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let mut buf = [0u16; 512];
+        let mut len = buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(
+            h,
+            windows::Win32::System::Threading::PROCESS_NAME_WIN32,
+            PWSTR(buf.as_mut_ptr()),
+            &mut len,
+        );
+        let _ = CloseHandle(h);
+        ok.ok()?;
+        let path = String::from_utf16_lossy(&buf[..len as usize]);
+        Some(path.rsplit('\\').next()?.to_string())
+    }
 }
 
 /// Resample interleaved `src_rate`/`src_channels` audio to 48 kHz

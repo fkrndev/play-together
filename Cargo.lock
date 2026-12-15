@@ -3843,9 +3843,11 @@ dependencies = [
  "audiopus_sys",
  "cpal",
  "pt-protocol",
+ "serde",
  "thiserror 2.0.21",
  "tracing",
  "windows 0.61.3",
+ "windows-core 0.61.2",
 ]
 
 [[package]]
@@ -4006,6 +4008,7 @@ name = "pt-launcher"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "pt-audio",
  "pt-ipc",
  "serde",
  "serde_json",

@@ -51,6 +51,7 @@ impl HostState {
         signaling: &str,
         allow_kbd: bool,
         allow_pad: bool,
+        mute_app: Option<&str>,
     ) -> Result<()> {
         let mut guard = self.inner.lock().map_err(|_| anyhow!("state poisoned"))?;
         if let Some(h) = guard.as_mut() {
@@ -83,6 +84,10 @@ impl HostState {
             };
             argv.push("--allow".to_string());
             argv.push(allow.to_string());
+        }
+        if let Some(app_name) = mute_app.filter(|s| !s.is_empty()) {
+            argv.push("--exclude-audio".to_string());
+            argv.push(app_name.to_string());
         }
         let mut cmd = Command::new(&exe);
         cmd.args(&argv)

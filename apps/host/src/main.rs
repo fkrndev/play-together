@@ -106,6 +106,13 @@ struct Args {
     /// detect the rest and resync via IDR requests.
     #[arg(long, default_value = "0", requires = "stream", value_parser = clap::value_parser!(f32))]
     drop_pct: f32,
+
+    /// Exclude one app's audio from the shared stream — clients still
+    /// hear everything else while the host keeps hearing the app.
+    /// Accepts a PID or an image name like `discord.exe` resolved at
+    /// stream start (Windows 11 / build 20348+).
+    #[arg(long, requires = "stream", value_name = "PID|EXE")]
+    exclude_audio: Option<String>,
 }
 
 #[tokio::main]
@@ -296,7 +303,8 @@ async fn main() -> Result<()> {
         let recent = recent_shards.clone();
         std::thread::spawn(move || stream_loop(cfg, v, idr, dims, recent));
         let v = viewers.clone();
-        std::thread::spawn(move || audio_loop(v));
+        let ex_pid = resolve_exclude_pid(args.exclude_audio.as_deref());
+        std::thread::spawn(move || audio_loop(v, ex_pid));
     }
 
     let allow = InputAllow {
@@ -1360,9 +1368,45 @@ fn stream_loop(
     }
 }
 
+/// Resolve `--exclude-audio` — a raw PID or an image name matched
+/// case-insensitively against processes holding an audio session.
+fn resolve_exclude_pid(arg: Option<&str>) -> Option<u32> {
+    #[cfg(not(windows))]
+    {
+        let _ = arg;
+        None
+    }
+    #[cfg(windows)]
+    {
+        let arg = arg?;
+        if let Ok(pid) = arg.parse::<u32>() {
+            return Some(pid);
+        }
+        match pt_audio::capture::audio_apps() {
+            Ok(apps) => match apps
+                .iter()
+                .find(|a| a.name.eq_ignore_ascii_case(arg))
+            {
+                Some(a) => Some(a.pid),
+                None => {
+                    tracing::warn!(
+                        "--exclude-audio {arg:?}: no audio session found \
+                         (is the app producing sound?)"
+                    );
+                    None
+                }
+            },
+            Err(e) => {
+                tracing::warn!("audio session enumeration failed: {e:#}");
+                None
+            }
+        }
+    }
+}
+
 /// WASAPI loopback → Opus 10 ms frames → AudioPacket datagrams to all
 /// viewers. Runs on its own cadence alongside `stream_loop`.
-fn audio_loop(viewers: Viewers) {
+fn audio_loop(viewers: Viewers, exclude_pid: Option<u32>) {
     #[cfg(not(windows))]
     {
         let _ = viewers;
@@ -1374,7 +1418,14 @@ fn audio_loop(viewers: Viewers) {
         use pt_audio::{FRAME_PCM, OpusEncoder};
         use pt_protocol::datagram::AudioPacket;
 
-        let mut cap = match pt_audio::capture::LoopbackCapture::new() {
+        let cap = match exclude_pid {
+            Some(pid) => {
+                tracing::info!(pid, "audio capture excludes one app");
+                pt_audio::capture::LoopbackCapture::new_excluding(pid)
+            }
+            None => pt_audio::capture::LoopbackCapture::new(),
+        };
+        let mut cap = match cap {
             Ok(c) => c,
             Err(e) => {
                 tracing::warn!("loopback capture: {e:#}");
