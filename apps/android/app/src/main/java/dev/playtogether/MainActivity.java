@@ -38,6 +38,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     private SurfaceView surfaceView;
     private android.widget.ScrollView homeScroll;
     private LinearLayout homePanel;
+    private WaveView waveView;
     private EditText hostField;
     private EditText pinField;
     private Button connectBtn;
@@ -212,17 +213,21 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         homePanel.setOrientation(LinearLayout.VERTICAL);
         homePanel.setGravity(android.view.Gravity.CENTER);
         homePanel.setPadding(dp(24), dp(land ? 12 : 24), dp(24), dp(land ? 12 : 24));
-        android.graphics.drawable.GradientDrawable bg =
-                new android.graphics.drawable.GradientDrawable(
-                        android.graphics.drawable.GradientDrawable.Orientation.TL_BR,
-                        new int[]{0xFF0A0E14, 0xFF0D1420, 0xFF111A2E});
-        homePanel.setBackground(bg);
+        // Transparent — the animated WaveView behind supplies the wash.
+        homePanel.setBackground(null);
         // Scrollable so the form still fits in landscape/small screens.
         homeScroll = new android.widget.ScrollView(this);
         homeScroll.addView(homePanel, new android.widget.ScrollView.LayoutParams(
                 android.widget.ScrollView.LayoutParams.MATCH_PARENT,
                 android.widget.ScrollView.LayoutParams.WRAP_CONTENT));
         homeScroll.setFillViewport(true);
+        // Animated home background — must sit ABOVE the SurfaceView hole
+        // (views added before a SurfaceView are punched through and never
+        // drawn) but below the home panel. Hidden during sessions.
+        waveView = new WaveView(this);
+        root.addView(waveView, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT));
         root.addView(homeScroll, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT));
@@ -560,6 +565,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                     .apply();
             handler.post(() -> {
                 homeScroll.setVisibility(View.GONE);
+                waveView.setVisibility(View.GONE);
                 disconnectBtn.setVisibility(View.VISIBLE);
                 errView.setText("");
                 applyControls();
@@ -585,6 +591,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         grants = 0x3;
         handler.post(this::applyControls);
         homeScroll.setVisibility(View.VISIBLE);
+        waveView.setVisibility(View.VISIBLE);
         disconnectBtn.setVisibility(View.GONE);
         statsView.setText("");
         connectBtn.setEnabled(true);

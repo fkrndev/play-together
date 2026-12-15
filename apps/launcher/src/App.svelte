@@ -43,6 +43,53 @@
   const joinPath = $derived(code.trim().includes(":") ? "lan" : "internet");
 
   let unlisten = [];
+  let stopWaves = () => {};
+
+  // ---- animated background (aurora wave, XMB-inspired) -------------------
+  let bg;
+
+  const WAVES = [
+    // baseY  amp  k(rad/px)  speed  phase  color
+    { b: 0.60, a: 46, k: 0.0042, s: 0.50, p: 0.0, c: "rgba(47,109,246,0.14)" },
+    { b: 0.70, a: 62, k: 0.0031, s: 0.34, p: 2.1, c: "rgba(90,140,250,0.10)" },
+    { b: 0.80, a: 78, k: 0.0024, s: 0.22, p: 4.4, c: "rgba(140,170,255,0.07)" },
+  ];
+
+  function startWaves(canvas) {
+    const ctx = canvas.getContext("2d");
+    let w = 0, h = 0, raf = 0;
+    const t0 = performance.now();
+    const ro = new ResizeObserver(() => {
+      w = canvas.width = canvas.clientWidth;
+      h = canvas.height = canvas.clientHeight;
+    });
+    ro.observe(canvas);
+    const draw = (now) => {
+      const t = (now - t0) / 1000;
+      ctx.clearRect(0, 0, w, h);
+      for (const wv of WAVES) {
+        ctx.beginPath();
+        ctx.moveTo(0, h);
+        for (let x = 0; x <= w; x += 8) {
+          const y =
+            wv.b * h +
+            wv.a * Math.sin(x * wv.k + t * wv.s + wv.p) +
+            wv.a * 0.35 * Math.sin(x * wv.k * 2.7 - t * wv.s * 1.6);
+          ctx.lineTo(x, y);
+        }
+        ctx.lineTo(w, h);
+        ctx.closePath();
+        ctx.fillStyle = wv.c;
+        ctx.fill();
+      }
+      raf = requestAnimationFrame(draw);
+    };
+    raf = requestAnimationFrame(draw);
+    return () => {
+      cancelAnimationFrame(raf);
+      ro.disconnect();
+    };
+  }
 
   function newPin() {
     return String(Math.floor(1000 + Math.random() * 9000));
@@ -105,9 +152,13 @@
       .then((apps) => (audioApps = apps))
       .catch(() => {});
     scan(); // fill the LAN shelf on open
+    stopWaves = startWaves(bg);
   });
 
-  onDestroy(() => unlisten.forEach((u) => u()));
+  onDestroy(() => {
+    unlisten.forEach((u) => u());
+    stopWaves();
+  });
 
   // ---- actions ---------------------------------------------------------
   async function startHost() {
@@ -209,6 +260,7 @@
 </script>
 
 <div class="app">
+  <canvas bind:this={bg} class="bg-waves"></canvas>
   <!-- ============ SIDEBAR (Parsec-style icon rail) ============ -->
   <nav class="rail">
     <img class="rail-logo" src="/icon.png" alt="Play Together" />
@@ -392,6 +444,20 @@
   .app {
     display: flex;
     min-height: 100vh;
+    position: relative;
+  }
+  .bg-waves {
+    position: fixed;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    pointer-events: none;
+    z-index: 0;
+  }
+  .rail,
+  main {
+    position: relative;
+    z-index: 1;
   }
 
   /* ---- sidebar rail ---- */
