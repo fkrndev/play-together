@@ -29,6 +29,10 @@
   "bundle": {
     "active": true,
     "targets": "all",
+    "externalBin": [
+      "binaries/pt-host",
+      "binaries/pt-client"
+    ],
     "icon": [
       "icons/icon.png",
       "icons/icon.ico"

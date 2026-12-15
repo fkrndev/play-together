@@ -234,10 +234,14 @@ pub fn run() {
         })
         .build(tauri::generate_context!())
         .expect("launcher run")
-        .run(|_app, event| {
+        .run(|app, event| {
             if let tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit = event {
-                // Kill-on-close Job already guarantees cleanup; this is
-                // belt and suspenders for a polite shutdown.
+                // The kill-on-close Job already guarantees the children
+                // die even on a crash; this polite pass lets pt-host
+                // send its Goodbye and the engine tear its session
+                // down in order.
+                let _ = app.state::<HostState>().stop();
+                let _ = app.state::<EngineState>().kill();
             }
         });
 }
