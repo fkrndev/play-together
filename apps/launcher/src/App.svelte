@@ -333,6 +333,8 @@
               <Copy size={13} />
               salin kode
             </button>
+            <p class="hint">PIN hanya ditanya ke perangkat baru —
+              perangkat yang sudah pernah tersambung langsung masuk.</p>
             <p class="peers">
               {hostPeers > 0 ? `${hostPeers} pemain terhubung` : "menunggu pemain…"}
             </p>
@@ -649,6 +651,13 @@
     gap: 7px;
     font-size: 12px;
     border-radius: 8px;
+  }
+  .hint {
+    margin: 0;
+    font-size: 10.5px;
+    color: var(--text-dim);
+    opacity: 0.75;
+    line-height: 1.35;
   }
   .peers {
     margin: 0;

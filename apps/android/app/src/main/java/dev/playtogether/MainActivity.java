@@ -301,7 +301,12 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
             colP.setOrientation(LinearLayout.VERTICAL);
             colP.setPadding(dp(12), 0, 0, 0);
             colP.addView(fieldLabel("PIN"));
-            colP.addView(pinField, margin(dp(0), dp(6), dp(0), 0));
+            colP.addView(pinField, margin(dp(0), dp(6), dp(0), dp(2)));
+            TextView pinHint = new TextView(this);
+            pinHint.setText("kosongkan kalau sudah pernah tersambung");
+            pinHint.setTextSize(9);
+            pinHint.setTextColor(0xFF5B6674);
+            colP.addView(pinHint);
             LinearLayout.LayoutParams colPp = new LinearLayout.LayoutParams(
                     0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
             row.addView(colP, colPp);
@@ -310,7 +315,12 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
             card.addView(fieldLabel("KODE"));
             card.addView(hostField, margin(dp(0), dp(6), dp(0), dp(14)));
             card.addView(fieldLabel("PIN"));
-            card.addView(pinField, margin(dp(0), dp(6), dp(0), dp(18)));
+            card.addView(pinField, margin(dp(0), dp(6), dp(0), dp(4)));
+            TextView pinHint = new TextView(this);
+            pinHint.setText("hanya untuk perangkat baru — kosongkan kalau sudah pernah tersambung");
+            pinHint.setTextSize(10);
+            pinHint.setTextColor(0xFF5B6674);
+            card.addView(pinHint, margin(dp(2), 0, dp(0), dp(18)));
         }
 
         connectBtn = new Button(this);
@@ -342,7 +352,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
 
         if (!land) {
             TextView foot = new TextView(this);
-            foot.setText("input: sentuh di luar kontrol = mouse");
+            foot.setText("sentuh di luar kontrol = mouse · tombol kembali = berhenti");
             foot.setTextSize(11);
             foot.setTextColor(0xFF5B6674);
             LinearLayout.LayoutParams footLp = new LinearLayout.LayoutParams(
@@ -391,6 +401,21 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
 
     // ---- ui helpers -------------------------------------------------
 
+    /** Raw connect errors → one-line Bahasa hints users can act on. */
+    private String friendlyError(String raw) {
+        if (raw == null) raw = "";
+        String s = raw.toLowerCase();
+        if (s.contains("pin") || s.contains("pairing"))
+            return "PIN salah atau perangkat belum dipairing ke host";
+        if (s.contains("registered") || s.contains("unknown host"))
+            return "kode tidak dikenali — host sedang tidak berbagi";
+        if (s.contains("timed out") || s.contains("timeout"))
+            return "timeout — host tidak bisa dijangkau";
+        if (s.contains("refused"))
+            return "koneksi ditolak oleh host";
+        return "gagal connect: " + raw;
+    }
+
     /** One row per discovered LAN host: name + a join shortcut. */
     private void refreshLanList() {
         lanList.removeAllViews();
@@ -409,12 +434,20 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
             row.setGravity(android.view.Gravity.CENTER_VERTICAL);
             row.setBackground(strokedPill(0xFF151D2B, 0xFF2A3648, 14));
             row.setPadding(dp(14), dp(6), dp(8), dp(6));
+            LinearLayout col = new LinearLayout(this);
+            col.setOrientation(LinearLayout.VERTICAL);
             TextView name = new TextView(this);
             name.setText(h[0]);
             name.setTextColor(0xFFE8EDF2);
             name.setTextSize(14);
             name.setSingleLine(true);
-            row.addView(name, new LinearLayout.LayoutParams(
+            col.addView(name);
+            TextView sub = new TextView(this);
+            sub.setText(h[1]);
+            sub.setTextColor(0xFF5B6674);
+            sub.setTextSize(10);
+            col.addView(sub);
+            row.addView(col, new LinearLayout.LayoutParams(
                     0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
             Button join = new Button(this);
             join.setText("JOIN");
@@ -650,7 +683,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
             if (h == 0) {
                 handler.post(() -> {
                     errView.setText(
-                            "connect failed: " + PtNative.nativeLastError());
+                            friendlyError(PtNative.nativeLastError()));
                     connectBtn.setEnabled(true);
                     connectBtn.setText("CONNECT");
                 });
