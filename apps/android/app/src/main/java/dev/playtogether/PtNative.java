@@ -52,6 +52,9 @@ public final class PtNative {
     public static native void nativeGamepad(
             long h, int buttons, int lt, int rt, int lx, int ly, int rx, int ry);
 
+    /** Session exists and the connection hasn't died — false = tear down. */
+    public static native boolean nativeAlive(long h);
+
     /** Take the next host→client clipboard text; null when none pending. */
     public static native String nativeClipboard(long h);
 

@@ -119,6 +119,10 @@ struct PtSession {
     control: pt_transport::SharedControl,
     stats: Arc<Mutex<Stats>>,
     close: Arc<AtomicBool>,
+    /// Flipped when the connection died (control read or datagram pump
+    /// exited) — the UI polls this to tear the session down instead of
+    /// staring at a frozen last frame.
+    dead: Arc<AtomicBool>,
     /// Host→client clipboard text awaiting Java pickup (take-once slot).
     clip_in: Arc<Mutex<Option<String>>>,
 }
@@ -240,6 +244,7 @@ pub extern "system" fn Java_dev_playtogether_PtNative_nativeConnect(
         control,
         stats: Arc::new(Mutex::new(Stats::new())),
         close: Arc::new(AtomicBool::new(false)),
+        dead: Arc::new(AtomicBool::new(false)),
         clip_in: Arc::new(Mutex::new(None)),
     };
     let id = NEXT_ID.fetch_add(1, Ordering::Relaxed) as jlong;
@@ -251,6 +256,7 @@ pub extern "system" fn Java_dev_playtogether_PtNative_nativeConnect(
     let close = sess.close.clone();
     let ctrl = sess.control.clone();
     let clip_in = sess.clip_in.clone();
+    let dead = sess.dead.clone();
     sessions().lock().unwrap().insert(id, sess);
 
     // Input pump thread.
@@ -272,6 +278,7 @@ pub extern "system" fn Java_dev_playtogether_PtNative_nativeConnect(
     {
         let stats = stats.clone();
         let close = close.clone();
+        let dead = dead.clone();
         runtime().spawn(async move {
             while !close.load(Ordering::Relaxed) {
                 match ctrl.recv().await {
@@ -305,6 +312,7 @@ pub extern "system" fn Java_dev_playtogether_PtNative_nativeConnect(
                     _ => break,
                 }
             }
+            dead.store(true, Ordering::Relaxed);
         });
     }
 
@@ -458,6 +466,7 @@ pub extern "system" fn Java_dev_playtogether_PtNative_nativeConnect(
                 }
             }
             if conn.is_closed() {
+                dead.store(true, Ordering::Relaxed);
                 return;
             }
             // Drain AUs released in sequence order — from shard pushes
@@ -639,6 +648,25 @@ pub extern "system" fn Java_dev_playtogether_PtNative_nativeGrants(
         .ok()
         .and_then(|m| m.get(&h).map(|s| s.stats.lock().unwrap().grants as jint))
         .unwrap_or(0x3)
+}
+
+/// `boolean alive(long h)` — session exists and its connection hasn't
+/// died. The UI polls this; `false` means tear down (peer vanished).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_playtogether_PtNative_nativeAlive(
+    _e: JNIEnv,
+    _c: JClass,
+    h: jlong,
+) -> jboolean {
+    let alive = sessions()
+        .lock()
+        .ok()
+        .and_then(|m| {
+            m.get(&h)
+                .map(|s| !s.dead.load(Ordering::Relaxed) && !s.close.load(Ordering::Relaxed))
+        })
+        .unwrap_or(false);
+    alive as jboolean
 }
 
 /// `String lastError()` — the last connect failure, "" when none.

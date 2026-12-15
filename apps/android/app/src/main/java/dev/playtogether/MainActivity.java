@@ -844,6 +844,16 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     private final Runnable statsTick = new Runnable() {
         @Override public void run() {
             if (session != 0) {
+                // Connection died underneath us — say so and fold back
+                // to home instead of leaving a frozen last frame.
+                if (!PtNative.nativeAlive(session)) {
+                    android.util.Log.w("pt", "connection lost");
+                    android.widget.Toast.makeText(MainActivity.this,
+                            "koneksi putus",
+                            android.widget.Toast.LENGTH_LONG).show();
+                    stopSession();
+                    return;
+                }
                 // Full counters go to logcat; users only see fps + latency.
                 android.util.Log.i("pt",
                         PtNative.nativeStats(session)
