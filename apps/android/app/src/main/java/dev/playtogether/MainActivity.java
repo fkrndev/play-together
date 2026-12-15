@@ -71,10 +71,11 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     private TouchPad touchPad;
     private LinearLayout modeBar;
     private ImageButton modePadBtn, modeMouseBtn, kbdBtn;
-    private Button subModeBtn;
+    private Button subModeBtn, padTplBtn;
     private volatile int grants = 0x3;
     private int controlMode = -1;      // picked once grants arrive
     private int mouseMode = TouchPad.MODE_REL;
+    private int padTpl = PadOverlay.TPL_PS;
     private boolean kbdVisible = false;
 
     // Overlay pad state, kept separate from the physical pad so neither
@@ -154,6 +155,8 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                 FrameLayout.LayoutParams.MATCH_PARENT));
 
         prefs = getSharedPreferences("pt", MODE_PRIVATE);
+        padTpl = prefs.getInt("pad_tpl", PadOverlay.TPL_PS);
+        padOverlay.setTemplate(padTpl);
 
         statsView = new TextView(this);
         statsView.setTextColor(0xFF4ADE80);
@@ -192,8 +195,15 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                 0, 0, R.drawable.ic_chevron_down, 0);
         subModeBtn.setCompoundDrawablePadding(dp(4));
         kbdBtn = iconBtn(R.drawable.ic_keyboard, v -> toggleKeyboard());
+        padTplBtn = modeBtn(padTpl == PadOverlay.TPL_PS ? "PS2" : "xbox",
+                this::showPadTplMenu);
+        padTplBtn.setBackground(strokedPill(0x33FFFFFF, 0x55FFFFFF, 16));
+        padTplBtn.setCompoundDrawablesWithIntrinsicBounds(
+                0, 0, R.drawable.ic_chevron_down, 0);
+        padTplBtn.setCompoundDrawablePadding(dp(4));
         modeBar.addView(modePadBtn);
         modeBar.addView(modeMouseBtn);
+        modeBar.addView(padTplBtn);
         modeBar.addView(subModeBtn);
         modeBar.addView(kbdBtn);
         root.addView(modeBar);
@@ -464,6 +474,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         modePadBtn.setVisibility(hasPad ? View.VISIBLE : View.GONE);
         modeMouseBtn.setVisibility(hasKbd ? View.VISIBLE : View.GONE);
         subModeBtn.setVisibility(mouse ? View.VISIBLE : View.GONE);
+        padTplBtn.setVisibility(pad ? View.VISIBLE : View.GONE);
         kbdBtn.setVisibility(mouse ? View.VISIBLE : View.GONE);
         modePadBtn.setColorFilter(pad ? 0xFF4ADE80 : 0xFF8B98A8);
         modeMouseBtn.setColorFilter(mouse ? 0xFF4ADE80 : 0xFF8B98A8);
@@ -492,6 +503,28 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
             touchPad.setMode(mouseMode);
             subModeBtn.setText(mouseMode == TouchPad.MODE_REL
                     ? "touchpad" : "sentuh langsung");
+            return true;
+        });
+        menu.show();
+    }
+
+    /** Pad skin picker — same XInput wiring, different button art. */
+    private void showPadTplMenu(View anchor) {
+        android.view.ContextThemeWrapper dark =
+                new android.view.ContextThemeWrapper(
+                        this, android.R.style.Theme_Material);
+        android.widget.PopupMenu menu =
+                new android.widget.PopupMenu(dark, anchor);
+        menu.getMenu().add(0, PadOverlay.TPL_PS, 0, "PS2")
+                .setChecked(padTpl == PadOverlay.TPL_PS);
+        menu.getMenu().add(0, PadOverlay.TPL_XBOX, 0, "Xbox")
+                .setChecked(padTpl == PadOverlay.TPL_XBOX);
+        menu.getMenu().setGroupCheckable(0, true, true);
+        menu.setOnMenuItemClickListener(item -> {
+            padTpl = item.getItemId();
+            padOverlay.setTemplate(padTpl);
+            padTplBtn.setText(padTpl == PadOverlay.TPL_PS ? "PS2" : "xbox");
+            prefs.edit().putInt("pad_tpl", padTpl).apply();
             return true;
         });
         menu.show();

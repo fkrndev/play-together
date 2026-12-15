@@ -53,10 +53,21 @@ public class PadOverlay extends View {
     private float lBaseX = -1, lBaseY = -1, rBaseX = -1, rBaseY = -1;
     private int lOwner = -1, rOwner = -1;
 
+    // Button-art templates — same XInput wiring, different prompt skin.
+    public static final int TPL_XBOX = 0, TPL_PS = 1;
+
+    // Icon keys — resolved to a Bitmap per template by iconFor().
+    private static final int IC_LT = 0, IC_RT = 1, IC_LB = 2, IC_RB = 3,
+            IC_BACK = 4, IC_L3 = 5, IC_R3 = 6, IC_START = 7,
+            IC_Y = 8, IC_X = 9, IC_B = 10, IC_A = 11;
+
+    private int template = TPL_XBOX;
+
     private static class Btn {
         RectF rect;         // hit region
         RectF iconRect;     // icon draw region (centered inside rect)
         int bit;            // XInput bit, 0 = analog trigger
+        int key;            // IC_* — re-resolved when the template swaps
         boolean trigger;    // index 0/1 drive lt/rt
         boolean held;
         Bitmap bmp;
@@ -84,7 +95,16 @@ public class PadOverlay extends View {
 
     public void setListener(Listener l) { listener = l; }
 
-    private void btn(int i, float l, float t, float r, float b, int resId,
+    /** Swap the prompt skin (TPL_XBOX / TPL_PS); wiring stays XInput. */
+    public void setTemplate(int t) {
+        if (t == template) return;
+        template = t;
+        for (Btn b : btns)
+            if (b.rect != null) b.bmp = iconFor(b.key);
+        postInvalidate();
+    }
+
+    private void btn(int i, float l, float t, float r, float b, int key,
                      int bit, boolean trigger) {
         Btn btn = btns[i];
         btn.rect = new RectF(l * w, t * h, r * w, b * h);
@@ -93,8 +113,104 @@ public class PadOverlay extends View {
         btn.iconRect = new RectF(0, 0, iw, iw);
         btn.iconRect.offset(btn.rect.centerX() - iw / 2, btn.rect.centerY() - iw / 2);
         btn.bit = bit;
+        btn.key = key;
         btn.trigger = trigger;
-        btn.bmp = res(resId);
+        btn.bmp = iconFor(key);
+    }
+
+    private Bitmap iconFor(int key) {
+        if (template == TPL_PS) return psIcon(key);
+        return res(xboxRes(key));
+    }
+
+    private static int xboxRes(int key) {
+        switch (key) {
+            case IC_LT: return R.drawable.pad_lt;
+            case IC_RT: return R.drawable.pad_rt;
+            case IC_LB: return R.drawable.pad_lb;
+            case IC_RB: return R.drawable.pad_rb;
+            case IC_BACK: return R.drawable.pad_back;
+            case IC_L3: return R.drawable.pad_l3;
+            case IC_R3: return R.drawable.pad_r3;
+            case IC_START: return R.drawable.pad_start;
+            case IC_Y: return R.drawable.pad_y;
+            case IC_X: return R.drawable.pad_x;
+            case IC_B: return R.drawable.pad_b;
+            default: return R.drawable.pad_a;
+        }
+    }
+
+    // ---- PlayStation prompts, drawn to a bitmap --------------------
+    // Face keys are the classic colored outlines; shoulders/meta are
+    // white text labels (L1/L2/R1/R2, SELECT, START).
+
+    private Bitmap psIcon(int key) {
+        switch (key) {
+            case IC_A: return psShape(0xFF3B82F6, 'x');   // cross, blue
+            case IC_B: return psShape(0xFFEF5350, 'o');   // circle, red
+            case IC_X: return psShape(0xFFEC6FA8, 's');   // square, pink
+            case IC_Y: return psShape(0xFF4ADE80, 't');   // triangle, green
+            case IC_LT: return psText("L2");
+            case IC_RT: return psText("R2");
+            case IC_LB: return psText("L1");
+            case IC_RB: return psText("R1");
+            case IC_BACK: return psText("SELECT");
+            case IC_START: return psText("START");
+            case IC_L3: return psText("L3");
+            default: return psText("R3");
+        }
+    }
+
+    private Bitmap psShape(int color, char shape) {
+        int s = 128;
+        Bitmap bmp = Bitmap.createBitmap(s, s, Bitmap.Config.ARGB_8888);
+        Canvas c = new Canvas(bmp);
+        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        p.setColor(color);
+        p.setStyle(Paint.Style.STROKE);
+        p.setStrokeWidth(s * 0.11f);
+        p.setStrokeCap(Paint.Cap.ROUND);
+        p.setStrokeJoin(Paint.Join.ROUND);
+        float lo = s * 0.28f, hi = s * 0.72f, mid = s * 0.5f;
+        switch (shape) {
+            case 'x':
+                c.drawLine(lo, lo, hi, hi, p);
+                c.drawLine(lo, hi, hi, lo, p);
+                break;
+            case 'o':
+                c.drawCircle(mid, mid, (hi - lo) / 2f, p);
+                break;
+            case 's':
+                c.drawRect(lo, lo, hi, hi, p);
+                break;
+            default: // 't'
+                android.graphics.Path tri = new android.graphics.Path();
+                tri.moveTo(mid, lo);
+                tri.lineTo(hi, hi);
+                tri.lineTo(lo, hi);
+                tri.close();
+                c.drawPath(tri, p);
+        }
+        return bmp;
+    }
+
+    private Bitmap psText(String s) {
+        int size = 128;
+        Bitmap bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
+        Canvas c = new Canvas(bmp);
+        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        p.setColor(0xFFFFFFFF);
+        p.setTextAlign(Paint.Align.CENTER);
+        p.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        float ts = size * 0.30f;
+        p.setTextSize(ts);
+        while (p.measureText(s) > size * 0.92f) {
+            ts *= 0.88f;
+            p.setTextSize(ts);
+        }
+        float y = size / 2f - (p.descent() + p.ascent()) / 2f;
+        c.drawText(s, size / 2f, y, p);
+        return bmp;
     }
 
     @Override
@@ -102,20 +218,20 @@ public class PadOverlay extends View {
         w = nw; h = nh; mind = Math.min(w, h);
         stroke.setStrokeWidth(Math.max(2f, mind * 0.005f));
         // Shoulder triggers + bumpers.
-        btn(0, 0.005f, 0.005f, 0.175f, 0.105f, R.drawable.pad_lt, 0, true);
-        btn(1, 0.825f, 0.005f, 0.995f, 0.105f, R.drawable.pad_rt, 0, true);
-        btn(2, 0.005f, 0.115f, 0.135f, 0.215f, R.drawable.pad_lb, B_L1, false);
-        btn(3, 0.865f, 0.115f, 0.995f, 0.215f, R.drawable.pad_rb, B_R1, false);
+        btn(0, 0.005f, 0.005f, 0.175f, 0.105f, IC_LT, 0, true);
+        btn(1, 0.825f, 0.005f, 0.995f, 0.105f, IC_RT, 0, true);
+        btn(2, 0.005f, 0.115f, 0.135f, 0.215f, IC_LB, B_L1, false);
+        btn(3, 0.865f, 0.115f, 0.995f, 0.215f, IC_RB, B_R1, false);
         // Meta row: back, l3, r3, start.
-        btn(4, 0.355f, 0.02f, 0.425f, 0.13f, R.drawable.pad_back, B_BACK, false);
-        btn(5, 0.435f, 0.03f, 0.495f, 0.125f, R.drawable.pad_l3, B_LTHUMB, false);
-        btn(6, 0.505f, 0.03f, 0.565f, 0.125f, R.drawable.pad_r3, B_RTHUMB, false);
-        btn(7, 0.575f, 0.02f, 0.645f, 0.13f, R.drawable.pad_start, B_START, false);
+        btn(4, 0.355f, 0.02f, 0.425f, 0.13f, IC_BACK, B_BACK, false);
+        btn(5, 0.435f, 0.03f, 0.495f, 0.125f, IC_L3, B_LTHUMB, false);
+        btn(6, 0.505f, 0.03f, 0.565f, 0.125f, IC_R3, B_RTHUMB, false);
+        btn(7, 0.575f, 0.02f, 0.645f, 0.13f, IC_START, B_START, false);
         // ABXY diamond, right-center.
-        btn(8, 0.815f, 0.26f, 0.885f, 0.36f, R.drawable.pad_y, B_Y, false);
-        btn(9, 0.735f, 0.35f, 0.805f, 0.45f, R.drawable.pad_x, B_X, false);
-        btn(10, 0.895f, 0.35f, 0.965f, 0.45f, R.drawable.pad_b, B_B, false);
-        btn(11, 0.815f, 0.44f, 0.885f, 0.54f, R.drawable.pad_a, B_A, false);
+        btn(8, 0.815f, 0.26f, 0.885f, 0.36f, IC_Y, B_Y, false);
+        btn(9, 0.735f, 0.35f, 0.805f, 0.45f, IC_X, B_X, false);
+        btn(10, 0.895f, 0.35f, 0.965f, 0.45f, IC_B, B_B, false);
+        btn(11, 0.815f, 0.44f, 0.885f, 0.54f, IC_A, B_A, false);
         // D-pad cross, left-center — one zone, 4 direction quadrants.
         dpadZone.set(0.045f * w, 0.27f * h, 0.045f * w + 0.22f * h, 0.49f * h);
     }
