@@ -3,7 +3,7 @@
   import { listen } from "@tauri-apps/api/event";
   import { onMount, onDestroy } from "svelte";
   import {
-    Play, Monitor, Gamepad2, Keyboard, Copy, ChevronRight, ChevronDown,
+    Play, Monitor, Gamepad2, Keyboard, Copy, Settings, RefreshCw,
   } from "@lucide/svelte";
 
   // ---- engine (join side) ---------------------------------------------
@@ -34,6 +34,13 @@
   let allowPad = $state(true);
   let audioApps = $state([]);
   let muteApp = $state("");
+
+  // ---- navigation ------------------------------------------------------
+  let page = $state("computers"); // computers | settings
+
+  // `:` in the code field = direct dial — the user sees which path a join
+  // will take before pressing the button.
+  const joinPath = $derived(code.trim().includes(":") ? "lan" : "internet");
 
   let unlisten = [];
 
@@ -97,6 +104,7 @@
     invoke("audio_apps")
       .then((apps) => (audioApps = apps))
       .catch(() => {});
+    scan(); // fill the LAN shelf on open
   });
 
   onDestroy(() => unlisten.forEach((u) => u()));
@@ -182,6 +190,12 @@
     }
   }
 
+  // A discovered LAN host dials straight to its address — no rendezvous.
+  function joinLan(h) {
+    code = h.addrs[0] ?? h.host_id;
+    pin = "";
+  }
+
   function copyCode() {
     navigator.clipboard?.writeText(`${hostId} / PIN ${hostPin}`).catch(() => {});
   }
@@ -194,149 +208,177 @@
   });
 </script>
 
-<div class="page">
-  <header>
-    <span class="logo"><Play size={16} fill="#fff" strokeWidth={0} /></span>
-    <h1>Play Together</h1>
-  </header>
+<div class="app">
+  <!-- ============ SIDEBAR (Parsec-style icon rail) ============ -->
+  <nav class="rail">
+    <span class="rail-logo"><Play size={16} fill="#fff" strokeWidth={0} /></span>
+    <button
+      class="rail-btn"
+      class:on={page === "computers"}
+      onclick={() => (page = "computers")}
+      title="Computers"
+    >
+      <Monitor size={20} strokeWidth={1.8} />
+    </button>
+    <button
+      class="rail-btn"
+      class:on={page === "settings"}
+      onclick={() => (page = "settings")}
+      title="Settings"
+    >
+      <Settings size={20} strokeWidth={1.8} />
+    </button>
+  </nav>
 
   <main>
-    {#if hostPhase === "idle"}
-      <!-- ============ HOME: dua pilihan besar ============ -->
-      <div class="choices">
-        <div class="card choice">
-          <span class="icon"><Monitor size={34} strokeWidth={1.6} /></span>
-          <h2>Mainkan di PC ini</h2>
-          <p>Bagikan layar PC ini supaya teman bisa nonton & ikut main.</p>
-          <div class="grants">
-            <span>teman boleh pakai:</span>
-            <label class="check">
-              <input type="checkbox" bind:checked={allowKbd} />
-              <Keyboard size={16} />
-              mouse + keyboard
-            </label>
-            <label class="check">
-              <input type="checkbox" bind:checked={allowPad} />
-              <Gamepad2 size={16} />
-              gamepad
-            </label>
-          </div>
-          <label class="mute">
-            bisukan audio dari (teman tidak dengar, kamu tetap dengar)
-            <select bind:value={muteApp}>
-              <option value="">tidak ada</option>
-              {#each audioApps as a}
-                <option value={a.name}>{a.name}</option>
-              {/each}
-            </select>
-          </label>
-          <button class="wide" onclick={startHost}>MULAI BERBAGI</button>
+    {#if page === "computers"}
+      <!-- ============ COMPUTERS ============ -->
+      <h1>Computers</h1>
+      <p class="sub">
+        Hubungkan ke PC kamu atau PC teman dalam mode desktop latensi rendah.
+      </p>
+
+      <div class="shelf">
+        <!-- PC INI -->
+        <div class="pc" class:live={hostPhase === "live"}>
+          <Monitor size={40} strokeWidth={1.2} class="pc-icon" />
+          <div class="pc-name">PC INI</div>
+          <div class="pc-sub">{name || "kamu"}</div>
+
+          {#if hostPhase === "idle"}
+            <button class="share" onclick={startHost}>SHARE</button>
+          {:else if hostPhase === "starting"}
+            <span class="spinner"></span>
+          {:else}
+            <div class="share-kv">
+              <div>
+                <small>KODE</small>
+                <div class="code">{hostId || "…"}</div>
+              </div>
+              <div>
+                <small>PIN</small>
+                <div class="code">{hostPin}</div>
+              </div>
+            </div>
+            <button class="ghost copy" onclick={copyCode}>
+              <Copy size={13} />
+              salin kode
+            </button>
+            <p class="peers">
+              {hostPeers > 0 ? `${hostPeers} pemain terhubung` : "menunggu pemain…"}
+            </p>
+            <button class="danger share" onclick={stopHost}>STOP</button>
+          {/if}
           {#if hostError}<p class="error">{hostError}</p>{/if}
         </div>
 
-        <div class="card choice">
-          <span class="icon"><Gamepad2 size={34} strokeWidth={1.6} /></span>
-          <h2>Gabung ke teman</h2>
-          <p>Masukkan kode dari PC teman untuk nonton atau ikut main.</p>
-          <label>
-            Kode dari teman
-            <input bind:value={code} placeholder="contoh: u5nuuadh" />
-          </label>
-          <div class="grid2">
-            <label>
-              PIN
-              <input bind:value={pin} placeholder="4 angka" />
-            </label>
-            <label>
-              Nama kamu
-              <input bind:value={name} placeholder="player" />
-            </label>
+        <!-- PC lain di WiFi yang sama -->
+        {#each lanHosts as h}
+          <div class="pc">
+            <span class="badge">LAN</span>
+            <Monitor size={40} strokeWidth={1.2} class="pc-icon" />
+            <div class="pc-name">{h.name ?? h.host_id}</div>
+            <div class="pc-sub">{h.addrs[0] ?? ""}</div>
+            <button class="share" onclick={() => joinLan(h)}>CONNECT</button>
           </div>
-          {#if lastError}<p class="error">{lastError}</p>{/if}
-          {#if state === "connected" || state === "connecting"}
-            <button class="danger wide" onclick={disconnect}>
-              {state === "connecting" ? "Batal" : "Putuskan"}
-            </button>
-          {:else}
-            <button class="wide" onclick={connect} disabled={!engineReady}>
-              {engineReady ? "GABUNG" : "menyiapkan…"}
-            </button>
-          {/if}
-        </div>
+        {/each}
+        {#if scanning && lanHosts.length === 0}
+          <div class="pc placeholder">
+            <span class="spinner"></span>
+            <div class="pc-sub">mencari PC di WiFi ini…</div>
+          </div>
+        {/if}
       </div>
 
-      <button class="link" onclick={() => (advanced = !advanced)}>
-        {#if advanced}<ChevronDown size={13} />{:else}<ChevronRight size={13} />{/if}
-        {advanced ? " sembunyikan lanjutan" : " opsi lanjutan"}
-      </button>
-      {#if advanced}
-        <div class="card">
-          <button class="ghost" onclick={scan} disabled={scanning}>
-            {scanning ? "mencari…" : "Cari PC di WiFi yang sama"}
+      <div class="spacer"></div>
+
+      <!-- join bar ala Parsec: pojok kanan bawah -->
+      <div class="joinbar">
+        <input
+          bind:value={code}
+          placeholder="kode dari teman atau ip:port"
+        />
+        <input class="pin" bind:value={pin} placeholder="PIN" />
+        <span class="path" class:lan={joinPath === "lan"}>
+          {joinPath === "lan" ? "via LAN" : "via internet"}
+        </span>
+        {#if state === "connected" || state === "connecting"}
+          <button class="danger join" onclick={disconnect}>
+            {state === "connecting" ? "Batal" : "Putuskan"}
           </button>
-          {#if lanHosts.length}
-            <ul class="host-list">
-              {#each lanHosts as h}
-                <li>
-                  <button class="ghost" onclick={() => (code = h.host_id)}>
-                    {h.name ?? h.host_id}
-                    <small>{h.addrs.join(", ")}</small>
-                  </button>
-                </li>
-              {/each}
-            </ul>
-          {/if}
+        {:else}
+          <button class="join" onclick={connect} disabled={!engineReady}>
+            {engineReady ? "Join" : "menyiapkan…"}
+          </button>
+        {/if}
+      </div>
+
+      <p class="status-line">
+        {#if lastError}
+          <span class="error">{lastError}</span>
+        {:else if stats}
+          {stats.fps.toFixed(0)} fps · {stats.latency_ms.toFixed(0)} ms ·
+          {stats.rtt_ms} ms rtt
+        {:else if state !== "idle"}
+          {state === "connecting" ? "menghubungkan…" : state}
+        {/if}
+      </p>
+
+      {#if summary}
+        <div class="card summary">
+          <h3>Sesi terakhir</h3>
+          <p>
+            {summary.duration_secs.toFixed(0)}s · {summary.frames} frame ·
+            rata-rata {summary.avg_latency_ms.toFixed(1)} ms
+          </p>
         </div>
       {/if}
-    {:else if hostPhase === "starting"}
-      <!-- ============ MODE HOST: STARTING ============ -->
-      <div class="card live center">
-        <span class="spinner"></span>
-        <h2>Menyalakan berbagi…</h2>
-        <p class="dim">mendaftarkan PC ini — biasanya beberapa detik</p>
-      </div>
     {:else}
-      <!-- ============ MODE HOST LIVE ============ -->
-      <div class="card live">
-        <h2>PC ini sedang dibagikan</h2>
-        <p class="dim">Suruh teman pilih <b>Gabung ke teman</b>, lalu masukkan:</p>
-        <div class="share-code">
-          <div>
-            <small>KODE</small>
-            <div class="code">{hostId || "…"}</div>
-          </div>
-          <div>
-            <small>PIN</small>
-            <div class="code">{hostPin}</div>
-          </div>
+      <!-- ============ SETTINGS ============ -->
+      <h1>Settings</h1>
+      <p class="sub">Profil kamu dan opsi saat PC ini dibagikan.</p>
+
+      <div class="card form">
+        <label>
+          Nama kamu
+          <input bind:value={name} placeholder="player" />
+        </label>
+      </div>
+
+      <div class="card form">
+        <h3>Saat berbagi</h3>
+        <div class="grants">
+          <span>teman boleh pakai:</span>
+          <label class="check">
+            <input type="checkbox" bind:checked={allowKbd} />
+            <Keyboard size={16} />
+            mouse + keyboard
+          </label>
+          <label class="check">
+            <input type="checkbox" bind:checked={allowPad} />
+            <Gamepad2 size={16} />
+            gamepad
+          </label>
         </div>
-        <button class="ghost copy" onclick={copyCode}>
-          <Copy size={14} />
-          salin kode
+        <label>
+          bisukan audio dari (teman tidak dengar, kamu tetap dengar)
+          <select bind:value={muteApp}>
+            <option value="">tidak ada</option>
+            {#each audioApps as a}
+              <option value={a.name}>{a.name}</option>
+            {/each}
+          </select>
+        </label>
+      </div>
+
+      <div class="card form">
+        <h3>Jaringan</h3>
+        <button class="ghost inline" onclick={scan} disabled={scanning}>
+          <RefreshCw size={14} />
+          {scanning ? "mencari…" : "Cari ulang PC di WiFi ini"}
         </button>
         <p class="dim">
-          {hostPeers > 0 ? `${hostPeers} pemain terhubung` : "menunggu pemain…"}
-        </p>
-        <button class="danger wide" onclick={stopHost}>BERHENTI BERBAGI</button>
-        {#if hostError}<p class="error">{hostError}</p>{/if}
-      </div>
-    {/if}
-
-    <p class="status-line">
-      {#if stats}
-        {stats.fps.toFixed(0)} fps · {stats.latency_ms.toFixed(0)} ms ·
-        {stats.rtt_ms} ms rtt
-      {:else if state !== "idle"}
-        {state === "connecting" ? "menghubungkan…" : state}
-      {/if}
-    </p>
-
-    {#if summary}
-      <div class="card summary">
-        <h3>Sesi terakhir</h3>
-        <p>
-          {summary.duration_secs.toFixed(0)}s · {summary.frames} frame ·
-          rata-rata {summary.avg_latency_ms.toFixed(1)} ms
+          {lanHosts.length} PC ditemukan · engine {engineReady ? "siap" : "belum siap"}
         </p>
       </div>
     {/if}
@@ -344,77 +386,222 @@
 </div>
 
 <style>
-  .page {
-    max-width: 640px;
-    margin: 0 auto;
-    padding: 20px 20px;
+  .app {
+    display: flex;
     min-height: 100vh;
+  }
+
+  /* ---- sidebar rail ---- */
+  .rail {
+    width: 64px;
+    flex: none;
+    background: #0b0f16;
+    border-right: 1px solid var(--border);
     display: flex;
     flex-direction: column;
-  }
-  header {
-    display: flex;
     align-items: center;
-    gap: 10px;
-    margin-bottom: 8px;
+    padding: 14px 0;
+    gap: 6px;
   }
-  .logo {
-    width: 28px;
-    height: 28px;
+  .rail-logo {
+    width: 32px;
+    height: 32px;
     border-radius: 50%;
     background: var(--accent);
     display: inline-flex;
     align-items: center;
     justify-content: center;
     color: #fff;
-    flex: none;
+    margin-bottom: 14px;
   }
+  .rail-btn {
+    width: 42px;
+    height: 42px;
+    border-radius: 10px;
+    border: none;
+    background: transparent;
+    color: var(--text-dim);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    padding: 0;
+  }
+  .rail-btn:hover {
+    background: #151d2b;
+    color: var(--text);
+  }
+  .rail-btn.on {
+    background: #1a2740;
+    color: var(--accent);
+  }
+
+  /* ---- page ---- */
   main {
     flex: 1;
     display: flex;
     flex-direction: column;
-    justify-content: center;
+    padding: 26px 30px 18px;
+    min-width: 0;
   }
   h1 {
-    font-size: 19px;
+    font-size: 24px;
     margin: 0;
-    letter-spacing: 0.02em;
-    font-weight: 600;
+    font-weight: 300;
+    letter-spacing: 0.01em;
   }
-  .choices {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
+  .sub {
+    color: var(--text-dim);
+    font-size: 13px;
+    margin: 6px 0 20px;
+  }
+
+  /* ---- computer shelf ---- */
+  .shelf {
+    display: flex;
     gap: 14px;
+    flex-wrap: wrap;
   }
-  @media (max-width: 560px) {
-    .choices {
-      grid-template-columns: 1fr;
-    }
+  .pc {
+    position: relative;
+    width: 196px;
+    min-height: 210px;
+    background: var(--bg-card);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 18px 14px 14px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
+    text-align: center;
   }
+  .pc :global(.pc-icon) {
+    color: var(--text-dim);
+    margin: 8px 0 2px;
+  }
+  .pc-name {
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+  }
+  .pc-sub {
+    font-size: 11px;
+    color: var(--text-dim);
+    word-break: break-all;
+  }
+  .pc.live {
+    border-color: var(--accent);
+    width: 240px;
+  }
+  .pc.placeholder {
+    justify-content: center;
+    color: var(--text-dim);
+  }
+  .badge {
+    position: absolute;
+    top: 10px;
+    right: 10px;
+    font-size: 9px;
+    font-weight: 700;
+    letter-spacing: 0.1em;
+    padding: 3px 7px;
+    border-radius: 6px;
+    background: #14341f;
+    color: #4ade80;
+  }
+  .share {
+    margin-top: auto;
+    width: 100%;
+    padding: 10px;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    font-size: 13px;
+  }
+  .share-kv {
+    display: grid;
+    grid-template-columns: 1.4fr 1fr;
+    gap: 10px;
+    width: 100%;
+    text-align: left;
+  }
+  .share-kv small {
+    color: var(--text-dim);
+    font-size: 9px;
+    letter-spacing: 0.12em;
+  }
+  .code {
+    font-family: monospace;
+    font-size: 19px;
+    font-weight: 700;
+    color: var(--accent);
+    word-break: break-all;
+  }
+  .copy {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 12px;
+    border-radius: 8px;
+  }
+  .peers {
+    margin: 0;
+    font-size: 12px;
+    color: var(--text-dim);
+  }
+
+  .spacer {
+    flex: 1;
+  }
+
+  /* ---- join bar ---- */
+  .joinbar {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    margin-top: 16px;
+  }
+  .joinbar input {
+    flex: 1;
+  }
+  .joinbar .pin {
+    flex: 0 0 92px;
+  }
+  .path {
+    flex: none;
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    padding: 5px 9px;
+    border-radius: 6px;
+    background: #1a2740;
+    color: var(--accent);
+    white-space: nowrap;
+  }
+  .path.lan {
+    background: #14341f;
+    color: #4ade80;
+  }
+  .join {
+    flex: none;
+    padding: 10px 22px;
+    font-weight: 700;
+  }
+
+  /* ---- shared bits ---- */
   .card {
     background: var(--bg-card);
     border: 1px solid var(--border);
     border-radius: 12px;
-    padding: 18px;
+    padding: 16px 18px;
     display: flex;
     flex-direction: column;
     gap: 12px;
+    margin-bottom: 12px;
   }
-  .choice .icon {
-    color: var(--accent);
-    display: inline-flex;
-    margin-bottom: 2px;
-  }
-  .choice h2 {
+  .form h3 {
     margin: 0;
-    font-size: 16px;
-    font-weight: 600;
-  }
-  .choice p {
-    margin: 0;
-    font-size: 13px;
-    color: var(--text-dim);
-    min-height: 34px;
+    font-size: 14px;
   }
   label {
     display: flex;
@@ -422,11 +609,6 @@
     gap: 6px;
     font-size: 12px;
     color: var(--text-dim);
-  }
-  .grid2 {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 10px;
   }
   .grants {
     display: flex;
@@ -447,56 +629,10 @@
     color: var(--text-dim);
     flex: none;
   }
-  .copy {
-    display: inline-flex;
-    align-items: center;
-    gap: 8px;
-    align-self: center;
-    border-radius: 8px;
-  }
-  .spinner {
-    width: 30px;
-    height: 30px;
-    border-radius: 50%;
-    border: 3px solid var(--border);
-    border-top-color: var(--accent);
-    animation: spin 0.8s linear infinite;
-  }
-  @keyframes spin {
-    to { transform: rotate(360deg); }
-  }
-  .live.center {
-    align-items: center;
-    text-align: center;
-    padding: 34px 18px;
-    gap: 10px;
-  }
   .grants input[type="checkbox"] {
     accent-color: var(--accent);
     width: 15px;
     height: 15px;
-  }
-  .wide {
-    width: 100%;
-    padding: 12px;
-    font-weight: 700;
-    letter-spacing: 0.03em;
-  }
-  .error {
-    color: var(--danger);
-    font-size: 13px;
-    margin: 0;
-  }
-  .link {
-    background: none;
-    border: none;
-    color: var(--text-dim);
-    font-size: 12px;
-    padding: 10px 2px;
-    cursor: pointer;
-    text-align: left;
-    display: inline-flex;
-    align-items: center;
   }
   .ghost {
     background: transparent;
@@ -504,64 +640,54 @@
     padding: 8px 12px;
     color: var(--text);
   }
-  .host-list {
-    list-style: none;
-    margin: 0;
-    padding: 0;
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-  }
-  .host-list button {
-    width: 100%;
-    text-align: left;
-  }
-  .host-list small {
-    display: block;
-    color: var(--text-dim);
-  }
-  .live h2 {
-    margin: 0;
-    font-size: 16px;
+  .ghost.inline {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    align-self: flex-start;
+    font-size: 13px;
+    border-radius: 8px;
   }
   .dim {
     color: var(--text-dim);
-    font-size: 13px;
+    font-size: 12px;
     margin: 0;
   }
-  .share-code {
-    display: grid;
-    grid-template-columns: 2fr 1fr;
-    gap: 12px;
-  }
-  .share-code small {
-    color: var(--text-dim);
-    font-size: 11px;
-    letter-spacing: 0.1em;
-  }
-  .code {
-    font-family: monospace;
-    font-size: 20px;
-    font-weight: 700;
-    color: var(--accent);
-    word-break: break-all;
+  .error {
+    color: var(--danger);
+    font-size: 12px;
+    margin: 0;
   }
   .status-line {
-    margin: 14px 4px 0;
-    font-size: 13px;
+    margin: 8px 2px 0;
+    font-size: 12px;
     color: var(--text-dim);
-    min-height: 18px;
+    min-height: 16px;
+  }
+  .spinner {
+    width: 28px;
+    height: 28px;
+    border-radius: 50%;
+    border: 3px solid var(--border);
+    border-top-color: var(--accent);
+    animation: spin 0.8s linear infinite;
+    margin: auto;
+  }
+  @keyframes spin {
+    to {
+      transform: rotate(360deg);
+    }
   }
   .summary {
-    margin-top: 12px;
+    margin-top: 10px;
   }
   .summary h3 {
     margin: 0 0 4px;
-    font-size: 14px;
+    font-size: 13px;
   }
   .summary p {
     margin: 0;
-    font-size: 13px;
+    font-size: 12px;
     color: var(--text-dim);
   }
 </style>
