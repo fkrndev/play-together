@@ -99,6 +99,14 @@ struct Stats {
     fps: i64,
     aus_mark: u64,
     mark_at: Option<std::time::Instant>,
+    /// AUs that completed shard reassembly (before the saw_idr gate).
+    au_done: u64,
+    /// NACK control messages sent.
+    nacks: u64,
+    /// RequestIdr control messages sent.
+    idrs: u64,
+    /// Resync flag snapshot for the stats line.
+    resyncing: bool,
 }
 
 impl Stats {
@@ -338,7 +346,10 @@ pub extern "system" fn Java_dev_playtogether_PtNative_nativeConnect(
         let mut nack_times: std::collections::HashMap<u32, std::time::Instant> =
             std::collections::HashMap::new();
         let mut saw_idr = false;
-        let mut need_idr = false;
+        // Ask for a keyframe immediately — mid-GOP joins otherwise wait
+        // for the host's next natural IDR (tens of seconds on a static
+        // desktop where DXGI produces frames only on change).
+        let mut need_idr = true;
         // Resync state: a gap in completed AUs means a reference frame
         // is gone for good — hold P-frames until an IDR lands.
         let mut resync = false;
@@ -364,6 +375,7 @@ pub extern "system" fn Java_dev_playtogether_PtNative_nativeConnect(
                 // the control stream is reliable.
                 if last_idr.elapsed() >= std::time::Duration::from_millis(500) {
                     last_idr = std::time::Instant::now();
+                    stats.lock().unwrap().idrs += 1;
                     let _ = ctrl_send_idr(&session).await;
                 }
             }
@@ -401,6 +413,7 @@ pub extern "system" fn Java_dev_playtogether_PtNative_nativeConnect(
                             )
                             .await;
                         nack_times.insert(seq, std::time::Instant::now());
+                        stats.lock().unwrap().nacks += 1;
                     }
                 }
             }
@@ -421,6 +434,7 @@ pub extern "system" fn Java_dev_playtogether_PtNative_nativeConnect(
                     Ok(Datagram::Video(shard)) => {
                         stats.lock().unwrap().shards += 1;
                         if let Some(au) = reass.push(shard) {
+                            stats.lock().unwrap().au_done += 1;
                             max_completed = max_completed.max(au.frame_seq);
                             let done_seq = au.frame_seq;
                             let emit = reorder.push(au, reorder_hold);
@@ -452,6 +466,7 @@ pub extern "system" fn Java_dev_playtogether_PtNative_nativeConnect(
                                             )
                                             .await;
                                         nack_times.insert(seq, std::time::Instant::now());
+                                        stats.lock().unwrap().nacks += 1;
                                     }
                                 }
                             }
@@ -503,6 +518,7 @@ pub extern "system" fn Java_dev_playtogether_PtNative_nativeConnect(
                     let mut st = stats.lock().unwrap();
                     st.aus += 1;
                     st.rtt_ms = conn.rtt().as_millis() as i64;
+                    st.resyncing = resync;
                 }
             }
         }
@@ -571,10 +587,14 @@ pub extern "system" fn Java_dev_playtogether_PtNative_nativeStats(
             m.get(&h).map(|s| {
                 let st = s.stats.lock().unwrap();
                 format!(
-                    "aus={} shards={} audio={}{}",
+                    "aus={} shards={} audio={} audone={} nack={} idr={} rs={}{}",
                     st.aus,
                     st.shards,
                     st.audio,
+                    st.au_done,
+                    st.nacks,
+                    st.idrs,
+                    st.resyncing as i32,
                     st.info
                         .as_deref()
                         .map(|i| format!(" {i}"))

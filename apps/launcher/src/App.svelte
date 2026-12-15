@@ -132,7 +132,12 @@
           hostId = m.host_id;
           hostPhase = "live";
         } else if (m.type === "peer") {
-          hostPeers += 1;
+          // `line` is the host log entry — "client joined" / "client
+          // left"; keep the badge at the live count, not join history.
+          hostPeers = Math.max(
+            0,
+            hostPeers + (m.line.includes("left") ? -1 : 1),
+          );
         } else if (m.type === "exit") {
           if (hostPhase !== "idle" && !hostStopping) {
             hostError =

@@ -44,7 +44,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     private EditText hostField;
     private EditText pinField;
     private Button connectBtn;
-    private ImageButton disconnectBtn;
+    private FrameLayout.LayoutParams statsLp;
     private TextView statsView;
     private TextView errView;
     private PadOverlay padOverlay;
@@ -161,25 +161,14 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         statsView.setTypeface(android.graphics.Typeface.MONOSPACE);
         statsView.setBackground(strokedPill(0xB0101824, 0x55384656, 16));
         statsView.setPadding(dp(12), dp(6), dp(12), dp(6));
-        FrameLayout.LayoutParams stLp = new FrameLayout.LayoutParams(
+        // Centered under the pad's start/select meta row (≈13.5% down);
+        // the margin is re-set on session start once root is laid out.
+        statsLp = new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.WRAP_CONTENT,
                 FrameLayout.LayoutParams.WRAP_CONTENT,
-                android.view.Gravity.TOP | android.view.Gravity.END);
-        stLp.setMargins(0, dp(10), dp(10), 0);
-        statsView.setLayoutParams(stLp);
+                android.view.Gravity.TOP | android.view.Gravity.CENTER_HORIZONTAL);
+        statsView.setLayoutParams(statsLp);
         root.addView(statsView);
-
-        disconnectBtn = new ImageButton(this);
-        disconnectBtn.setImageResource(R.drawable.ic_close);
-        disconnectBtn.setColorFilter(0xFFFFFFFF);
-        disconnectBtn.setBackground(strokedPill(0xB0101824, 0x66FFFFFF, 22));
-        FrameLayout.LayoutParams dcLp = new FrameLayout.LayoutParams(
-                dp(44), dp(44), android.view.Gravity.TOP | android.view.Gravity.START);
-        dcLp.setMargins(dp(10), dp(10), 0, 0);
-        disconnectBtn.setLayoutParams(dcLp);
-        disconnectBtn.setVisibility(View.GONE);
-        disconnectBtn.setOnClickListener(v -> stopSession());
-        root.addView(disconnectBtn);
 
         // ---- mode bar (top-center): 🎮 / 🖱 switch + mouse sub-mode + ⌨
         modeBar = new LinearLayout(this);
@@ -571,7 +560,10 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
             handler.post(() -> {
                 homeScroll.setVisibility(View.GONE);
                 waveView.setVisibility(View.GONE);
-                disconnectBtn.setVisibility(View.VISIBLE);
+                // Park the stats badge just under the pad's meta row
+                // (start/select sit at 0.02–0.13 of the screen height).
+                statsLp.topMargin = (int) (surfaceView.getHeight() * 0.135f);
+                statsView.setLayoutParams(statsLp);
                 errView.setText("");
                 applyControls();
             });
@@ -599,7 +591,6 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         handler.post(this::applyControls);
         homeScroll.setVisibility(View.VISIBLE);
         waveView.setVisibility(View.VISIBLE);
-        disconnectBtn.setVisibility(View.GONE);
         statsView.setText("");
         connectBtn.setEnabled(true);
         connectBtn.setText("CONNECT");
@@ -959,7 +950,9 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                 return true;
             }
             if (code == KeyEvent.KEYCODE_BACK && down) {
-                sendScancode(0x01); // Android Back = ESC on the host
+                // Android Back is the session's exit — no on-screen
+                // disconnect button, this is it.
+                stopSession();
                 return true;
             }
             return true; // swallow other keys during a session

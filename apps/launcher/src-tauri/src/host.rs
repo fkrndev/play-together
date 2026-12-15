@@ -155,7 +155,7 @@ impl HostState {
                         let _ = app2.emit(HOST_EVENT, HostEvent::Ready { host_id: id });
                     }
                 }
-                if line.contains("client joined") {
+                if line.contains("client joined") || line.contains("client left") {
                     let _ = app2.emit(HOST_EVENT, HostEvent::Peer { line });
                 }
             }
