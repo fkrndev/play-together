@@ -139,6 +139,7 @@ fn discover(app: AppHandle, state: State<'_, EngineState>) -> Result<(), String>
 }
 
 #[tauri::command]
+#[allow(unused_variables)] // tauri arg names must match the JS call
 fn host_start(
     app: AppHandle,
     state: State<'_, HostState>,
@@ -149,11 +150,14 @@ fn host_start(
     mute_app: Option<String>,
     quality: Option<String>,
 ) -> Result<(), String> {
+    // The LAN/mDNS display name is the PC's own name — the `name`
+    // field is the *player* identity, not the machine's.
+    let pc_name = pt_discovery::computer_name();
     state
         .start(
             &app,
             &pin,
-            &name,
+            &pc_name,
             SIGNALING,
             allow_kbd,
             allow_pad,

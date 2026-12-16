@@ -3673,6 +3673,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "pt-audio",
+ "pt-discovery",
  "pt-ipc",
  "serde",
  "serde_json",

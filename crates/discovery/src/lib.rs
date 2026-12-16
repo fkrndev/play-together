@@ -138,3 +138,17 @@ impl HostList {
         }
     }
 }
+
+/// OS computer name — default LAN display name so phones see the PC's
+/// real identity ("DESKTOP-ABC") rather than a generic label.
+pub fn computer_name() -> String {
+    for key in ["COMPUTERNAME", "HOSTNAME"] {
+        if let Ok(n) = std::env::var(key) {
+            let n = n.trim().to_string();
+            if !n.is_empty() {
+                return n;
+            }
+        }
+    }
+    "host".to_string()
+}

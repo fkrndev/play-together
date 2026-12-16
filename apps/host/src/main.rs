@@ -45,8 +45,8 @@ struct Args {
     #[arg(long)]
     pin: Option<String>,
 
-    /// Display name shown to LAN clients.
-    #[arg(long, default_value = "host")]
+    /// Display name shown to LAN clients (defaults to the PC name).
+    #[arg(long, default_value_t = pt_discovery::computer_name())]
     name: String,
 
     /// Disable mDNS LAN advertising.

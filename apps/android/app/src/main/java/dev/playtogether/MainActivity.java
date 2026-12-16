@@ -69,10 +69,10 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     // bit1 = gamepad). When both are granted the user switches between
     // them; when only one is, that mode is forced.
     private static final int MODE_PAD = 0, MODE_MOUSE = 1;
+    private FrameLayout root;
     private TouchPad touchPad;
-    private LinearLayout modeBar;
-    private ImageButton modePadBtn, modeMouseBtn, kbdBtn;
-    private Button subModeBtn, remapBtn, gearBtn;
+    private Button remapBtn, gearBtn;
+    private View menuSheet;             // open modal menu, if any
     private String editorSnapshot = "";
     private TextView tplValue;
     private LinearLayout editBar, settingsPanel;
@@ -99,7 +99,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        FrameLayout root = new FrameLayout(this);
+        root = new FrameLayout(this);
 
         // The surface doubles as the soft-keyboard target: it advertises
         // an InputConnection so IME text lands as Unicode on the host.
@@ -209,34 +209,6 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                 android.view.Gravity.CENTER));
         statusView.setVisibility(View.GONE);
         root.addView(statusView);
-
-        // ---- mode bar (top-center): 🎮 / 🖱 switch + mouse sub-mode + ⌨
-        modeBar = new LinearLayout(this);
-        modeBar.setOrientation(LinearLayout.HORIZONTAL);
-        modeBar.setGravity(android.view.Gravity.CENTER);
-        modeBar.setBackground(strokedPill(0xB0101824, 0x55384656, 20));
-        modeBar.setPadding(dp(6), dp(2), dp(6), dp(2));
-        FrameLayout.LayoutParams mbLp = new FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-                android.view.Gravity.TOP | android.view.Gravity.CENTER_HORIZONTAL);
-        mbLp.setMargins(0, dp(10), 0, 0);
-        modeBar.setLayoutParams(mbLp);
-        modeBar.setVisibility(View.GONE);
-
-        modePadBtn = iconBtn(R.drawable.ic_gamepad, v -> setMode(MODE_PAD));
-        modeMouseBtn = iconBtn(R.drawable.ic_mouse, v -> setMode(MODE_MOUSE));
-        subModeBtn = modeBtn("touchpad", this::showSubModeMenu);
-        subModeBtn.setBackground(strokedPill(0x33FFFFFF, 0x55FFFFFF, 16));
-        subModeBtn.setCompoundDrawablesWithIntrinsicBounds(
-                0, 0, R.drawable.ic_chevron_down, 0);
-        subModeBtn.setCompoundDrawablePadding(dp(4));
-        kbdBtn = iconBtn(R.drawable.ic_keyboard, v -> toggleKeyboard());
-        modeBar.addView(modePadBtn);
-        modeBar.addView(modeMouseBtn);
-        modeBar.addView(subModeBtn);
-        modeBar.addView(kbdBtn);
-        root.addView(modeBar);
 
         // Pad layout editor bar — bottom-center while editing.
         editBar = new LinearLayout(this);
@@ -765,7 +737,6 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     private void applyControls() {
         boolean hasKbd = (grants & 1) != 0, hasPad = (grants & 2) != 0;
         if (session == 0) {
-            modeBar.setVisibility(View.GONE);
             padOverlay.setVisibility(View.GONE);
             touchPad.setVisibility(View.GONE);
             hideKeyboard();
@@ -781,14 +752,6 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         boolean mouse = controlMode == MODE_MOUSE && hasKbd;
         padOverlay.setVisibility(pad ? View.VISIBLE : View.GONE);
         touchPad.setVisibility(mouse ? View.VISIBLE : View.GONE);
-        // Switcher only makes sense when both channels are granted.
-        modeBar.setVisibility((hasKbd && hasPad) || mouse ? View.VISIBLE : View.GONE);
-        modePadBtn.setVisibility(hasPad ? View.VISIBLE : View.GONE);
-        modeMouseBtn.setVisibility(hasKbd ? View.VISIBLE : View.GONE);
-        subModeBtn.setVisibility(mouse ? View.VISIBLE : View.GONE);
-        kbdBtn.setVisibility(mouse ? View.VISIBLE : View.GONE);
-        modePadBtn.setColorFilter(pad ? 0xFF4ADE80 : 0xFF8B98A8);
-        modeMouseBtn.setColorFilter(mouse ? 0xFF4ADE80 : 0xFF8B98A8);
         if (!mouse) hideKeyboard();
     }
 
@@ -797,26 +760,9 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         applyControls();
     }
 
-    /** Dropdown to pick the pointer style — reads as a real menu, not a label. */
-    private void showSubModeMenu(View anchor) {
-        android.view.ContextThemeWrapper dark =
-                new android.view.ContextThemeWrapper(
-                        this, android.R.style.Theme_Material);
-        android.widget.PopupMenu menu =
-                new android.widget.PopupMenu(dark, anchor);
-        menu.getMenu().add(0, TouchPad.MODE_REL, 0, "Touchpad")
-                .setChecked(mouseMode == TouchPad.MODE_REL);
-        menu.getMenu().add(0, TouchPad.MODE_ABS, 0, "Sentuh langsung")
-                .setChecked(mouseMode == TouchPad.MODE_ABS);
-        menu.getMenu().setGroupCheckable(0, true, true);
-        menu.setOnMenuItemClickListener(item -> {
-            mouseMode = item.getItemId();
-            touchPad.setMode(mouseMode);
-            subModeBtn.setText(mouseMode == TouchPad.MODE_REL
-                    ? "touchpad" : "sentuh langsung");
-            return true;
-        });
-        menu.show();
+    private void setMouseMode(int m) {
+        mouseMode = m;
+        touchPad.setMode(m);
     }
 
     private String padTplName() {
@@ -827,28 +773,123 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         }
     }
 
+    // ---- modal menu sheet ---------------------------------------------
+    //
+    // PPSSPP-style overlay menu: dim scrim + a rounded card of rows.
+    // Used for every "dropdown" in the app — the stock PopupMenu is
+    // white/system-styled and clashes with the dark UI.
+
+    private static class MenuRow {
+        final String label;
+        final boolean checked, danger;
+        final Runnable action;
+        MenuRow(String l, boolean c, boolean d, Runnable a) {
+            label = l; checked = c; danger = d; action = a;
+        }
+    }
+
+    private void showMenuSheet(String title,
+                             java.util.List<MenuRow> rows) {
+        dismissMenu();
+        FrameLayout scrim = new FrameLayout(this);
+        scrim.setBackgroundColor(0xB3000000);
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setBackground(strokedPill(0xF0151D2B, 0xFF2A3648, 16));
+        card.setPadding(dp(10), dp(10), dp(10), dp(10));
+        int cardW = Math.min(dp(340),
+                getResources().getDisplayMetrics().widthPixels - dp(80));
+        scrim.addView(card, new FrameLayout.LayoutParams(
+                cardW, FrameLayout.LayoutParams.WRAP_CONTENT,
+                android.view.Gravity.CENTER));
+        if (title != null) {
+            TextView t = new TextView(this);
+            t.setText(title);
+            t.setTextSize(15);
+            t.setTypeface(null, android.graphics.Typeface.BOLD);
+            t.setTextColor(0xFF8B98A8);
+            t.setLetterSpacing(0.10f);
+            t.setPadding(dp(8), dp(4), dp(8), dp(10));
+            card.addView(t);
+        }
+        for (MenuRow r : rows) {
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(android.view.Gravity.CENTER_VERTICAL);
+            row.setPadding(dp(14), dp(12), dp(14), dp(12));
+            TextView lbl = new TextView(this);
+            lbl.setText(r.label);
+            lbl.setTextSize(14);
+            lbl.setTextColor(r.danger ? 0xFFF87171 : 0xFFFFFFFF);
+            row.addView(lbl, new LinearLayout.LayoutParams(
+                    0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+            if (r.checked) {
+                TextView c = new TextView(this);
+                c.setText("✓");
+                c.setTextSize(15);
+                c.setTextColor(0xFF4ADE80);
+                row.addView(c);
+            }
+            row.setOnClickListener(v -> {
+                r.action.run();
+                dismissMenu();
+            });
+            card.addView(row);
+        }
+        scrim.setOnClickListener(v -> dismissMenu());
+        root.addView(scrim, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT));
+        menuSheet = scrim;
+    }
+
+    private void dismissMenu() {
+        if (menuSheet != null) {
+            root.removeView(menuSheet);
+            menuSheet = null;
+        }
+    }
+
+    /** Back during a session — pause menu instead of an instant exit. */
+    private void showPauseMenu() {
+        boolean hasKbd = (grants & 1) != 0, hasPad = (grants & 2) != 0;
+        boolean mouse = controlMode == MODE_MOUSE;
+        java.util.List<MenuRow> rows = new java.util.ArrayList<>();
+        if (hasPad) rows.add(new MenuRow("🎮  mode gamepad",
+                controlMode == MODE_PAD, false, () -> setMode(MODE_PAD)));
+        if (hasKbd) rows.add(new MenuRow("🖱  mode mouse",
+                mouse, false, () -> setMode(MODE_MOUSE)));
+        if (hasKbd && mouse) {
+            rows.add(new MenuRow("sentuh langsung",
+                    mouseMode == TouchPad.MODE_ABS, false,
+                    () -> setMouseMode(TouchPad.MODE_ABS)));
+            rows.add(new MenuRow("touchpad",
+                    mouseMode == TouchPad.MODE_REL, false,
+                    () -> setMouseMode(TouchPad.MODE_REL)));
+            rows.add(new MenuRow("keyboard", kbdVisible, false,
+                    this::toggleKeyboard));
+        }
+        rows.add(new MenuRow("keluar stream", false, true,
+                this::stopSession));
+        showMenuSheet("PAUSED", rows);
+    }
+
     /** Pad skin picker — same XInput wiring, different button art. */
     private void showPadTplMenu(View anchor) {
-        android.view.ContextThemeWrapper dark =
-                new android.view.ContextThemeWrapper(
-                        this, android.R.style.Theme_Material);
-        android.widget.PopupMenu menu =
-                new android.widget.PopupMenu(dark, anchor);
-        menu.getMenu().add(0, PadOverlay.TPL_PS, 0, "PS5")
-                .setChecked(padTpl == PadOverlay.TPL_PS);
-        menu.getMenu().add(0, PadOverlay.TPL_XBOX, 0, "Xbox")
-                .setChecked(padTpl == PadOverlay.TPL_XBOX);
-        menu.getMenu().add(0, PadOverlay.TPL_NINTENDO, 0, "Nintendo")
-                .setChecked(padTpl == PadOverlay.TPL_NINTENDO);
-        menu.getMenu().setGroupCheckable(0, true, true);
-        menu.setOnMenuItemClickListener(item -> {
-            padTpl = item.getItemId();
-            padOverlay.setTemplate(padTpl);
-            tplValue.setText(padTplName());
-            prefs.edit().putInt("pad_tpl", padTpl).apply();
-            return true;
-        });
-        menu.show();
+        java.util.List<MenuRow> rows = new java.util.ArrayList<>();
+        String[] names = {"PS5", "Xbox", "Nintendo"};
+        int[] tpls = {PadOverlay.TPL_PS, PadOverlay.TPL_XBOX,
+                PadOverlay.TPL_NINTENDO};
+        for (int i = 0; i < names.length; i++) {
+            int t = tpls[i];
+            rows.add(new MenuRow(names[i], padTpl == t, false, () -> {
+                padTpl = t;
+                padOverlay.setTemplate(t);
+                tplValue.setText(padTplName());
+                prefs.edit().putInt("pad_tpl", padTpl).apply();
+            }));
+        }
+        showMenuSheet("template gamepad", rows);
     }
 
     // ---- pad layout editor (opened from settings) ---------------------
@@ -897,24 +938,18 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     /** Reassign the XInput action of the selected button slot. */
     private void showRemapMenu(View anchor) {
         if (!padOverlay.selectedRemappable()) return;
-        android.view.ContextThemeWrapper dark =
-                new android.view.ContextThemeWrapper(
-                        this, android.R.style.Theme_Material);
-        android.widget.PopupMenu menu =
-                new android.widget.PopupMenu(dark, anchor);
         int cur = padOverlay.selectedAction();
+        java.util.List<MenuRow> rows = new java.util.ArrayList<>();
         for (int i = 0; i < PadOverlay.ACTION_NAMES.length; i++) {
-            menu.getMenu().add(0, i, i, PadOverlay.ACTION_NAMES[i])
-                    .setChecked(i == cur);
+            int a = i;
+            rows.add(new MenuRow(PadOverlay.ACTION_NAMES[i],
+                    i == cur, false, () -> {
+                        padOverlay.remapSelected(a);
+                        remapBtn.setText("aksi: "
+                                + PadOverlay.ACTION_NAMES[a]);
+                    }));
         }
-        menu.getMenu().setGroupCheckable(0, true, true);
-        menu.setOnMenuItemClickListener(item -> {
-            padOverlay.remapSelected(item.getItemId());
-            remapBtn.setText("aksi: "
-                    + PadOverlay.ACTION_NAMES[item.getItemId()]);
-            return true;
-        });
-        menu.show();
+        showMenuSheet("ubah aksi tombol", rows);
     }
 
     private void toggleKeyboard() {
@@ -979,6 +1014,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                     .apply();
             handler.post(() -> {
                 if (editorOpen) closePadEditor(true);
+                dismissMenu();
                 settingsPanel.setVisibility(View.GONE);
                 gearBtn.setVisibility(View.GONE);
                 homeScroll.setVisibility(View.GONE);
@@ -1013,6 +1049,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         controlMode = -1;
         grants = 0x3;
         lastClip = "";
+        dismissMenu();
         handler.post(this::applyControls);
         homeScroll.setVisibility(View.VISIBLE);
         waveView.setVisibility(View.VISIBLE);
@@ -1383,6 +1420,11 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         // stopSession() would fall through to the system and exit.
         if (code == KeyEvent.KEYCODE_BACK) {
             if (event.getAction() == KeyEvent.ACTION_DOWN) {
+                if (menuSheet != null) {
+                    dismissMenu();
+                    backDownOurs = true;
+                    return true;
+                }
                 if (editorOpen) {
                     closePadEditor(false);
                     backDownOurs = true;
@@ -1394,9 +1436,9 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                     return true;
                 }
                 if (session != 0) {
-                    // Android Back is the session's exit — no on-screen
-                    // disconnect button, this is it.
-                    stopSession();
+                    // Back opens the PPSSPP-style pause menu — the
+                    // explicit "keluar stream" row is what disconnects.
+                    showPauseMenu();
                     backDownOurs = true;
                     return true;
                 }
