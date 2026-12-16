@@ -72,12 +72,14 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     private TouchPad touchPad;
     private LinearLayout modeBar;
     private ImageButton modePadBtn, modeMouseBtn, kbdBtn;
-    private Button subModeBtn, padTplBtn;
+    private Button subModeBtn, padTplBtn, editBtn, remapBtn;
+    private LinearLayout editBar;
     private volatile int grants = 0x3;
     private int controlMode = -1;      // picked once grants arrive
     private int mouseMode = TouchPad.MODE_REL;
     private int padTpl = PadOverlay.TPL_PS;
     private boolean kbdVisible = false;
+    private boolean padEditing = false;
 
     // LAN hosts discovered via NSD — serviceName (= host_id) →
     // [display name, ip:port], refreshed into `lanList` rows.
@@ -165,6 +167,15 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         prefs = getSharedPreferences("pt", MODE_PRIVATE);
         padTpl = prefs.getInt("pad_tpl", PadOverlay.TPL_PS);
         padOverlay.setTemplate(padTpl);
+        String savedLayout = prefs.getString("pad_layout", "");
+        if (!savedLayout.isEmpty()) padOverlay.restore(savedLayout);
+        padOverlay.setEditListener((ctl, remappable) -> {
+            if (remapBtn == null) return;
+            remapBtn.setEnabled(remappable);
+            int a = padOverlay.selectedAction();
+            remapBtn.setText(remappable && a >= 0
+                    ? "aksi: " + PadOverlay.ACTION_NAMES[a] : "aksi");
+        });
 
         statsView = new TextView(this);
         statsView.setTextColor(0xFF4ADE80);
@@ -218,18 +229,79 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                 0, 0, R.drawable.ic_chevron_down, 0);
         subModeBtn.setCompoundDrawablePadding(dp(4));
         kbdBtn = iconBtn(R.drawable.ic_keyboard, v -> toggleKeyboard());
-        padTplBtn = modeBtn(padTpl == PadOverlay.TPL_PS ? "PS2" : "xbox",
-                this::showPadTplMenu);
+        padTplBtn = modeBtn(padTplName(), this::showPadTplMenu);
         padTplBtn.setBackground(strokedPill(0x33FFFFFF, 0x55FFFFFF, 16));
         padTplBtn.setCompoundDrawablesWithIntrinsicBounds(
                 0, 0, R.drawable.ic_chevron_down, 0);
         padTplBtn.setCompoundDrawablePadding(dp(4));
+        editBtn = modeBtn("layout", v -> togglePadEdit());
+        editBtn.setBackground(strokedPill(0x33FFFFFF, 0x55FFFFFF, 16));
         modeBar.addView(modePadBtn);
         modeBar.addView(modeMouseBtn);
         modeBar.addView(padTplBtn);
+        modeBar.addView(editBtn);
         modeBar.addView(subModeBtn);
         modeBar.addView(kbdBtn);
         root.addView(modeBar);
+
+        // Pad layout editor bar — bottom-center while editing.
+        editBar = new LinearLayout(this);
+        editBar.setOrientation(LinearLayout.HORIZONTAL);
+        editBar.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        editBar.setBackground(strokedPill(0xB0101824, 0x55384656, 20));
+        editBar.setPadding(dp(8), dp(4), dp(8), dp(4));
+        FrameLayout.LayoutParams ebLp = new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                android.view.Gravity.BOTTOM
+                        | android.view.Gravity.CENTER_HORIZONTAL);
+        ebLp.setMargins(0, 0, 0, dp(10));
+        editBar.setLayoutParams(ebLp);
+        editBar.setVisibility(View.GONE);
+        editBar.addView(modeBtn("−", v -> {
+            padOverlay.nudgeSelected(1f / 1.1f);
+            savePadLayout();
+        }));
+        editBar.addView(modeBtn("+", v -> {
+            padOverlay.nudgeSelected(1.1f);
+            savePadLayout();
+        }));
+        TextView alphaLbl = new TextView(this);
+        alphaLbl.setText("transparan");
+        alphaLbl.setTextSize(11);
+        alphaLbl.setTextColor(0xFF8B98A8);
+        alphaLbl.setPadding(dp(8), 0, dp(2), 0);
+        editBar.addView(alphaLbl);
+        android.widget.SeekBar alphaBar = new android.widget.SeekBar(this);
+        alphaBar.setMax(80); // progress + 20 = alpha percent
+        alphaBar.setProgress(
+                (int) (padOverlay.padAlpha() * 100) - 20);
+        alphaBar.setOnSeekBarChangeListener(
+                new android.widget.SeekBar.OnSeekBarChangeListener() {
+                    public void onProgressChanged(
+                            android.widget.SeekBar s, int p, boolean u) {
+                        if (u) padOverlay.setPadAlpha((p + 20) / 100f);
+                    }
+                    public void onStartTrackingTouch(
+                            android.widget.SeekBar s) {}
+                    public void onStopTrackingTouch(
+                            android.widget.SeekBar s) {
+                        savePadLayout();
+                    }
+                });
+        editBar.addView(alphaBar, new LinearLayout.LayoutParams(
+                dp(120), LinearLayout.LayoutParams.WRAP_CONTENT));
+        remapBtn = modeBtn("aksi", this::showRemapMenu);
+        remapBtn.setEnabled(false);
+        editBar.addView(remapBtn);
+        editBar.addView(modeBtn("reset", v -> {
+            padOverlay.resetLayout();
+            alphaBar.setProgress(80);
+            remapBtn.setText("aksi");
+            remapBtn.setEnabled(false);
+            savePadLayout();
+        }));
+        root.addView(editBar);
 
         // ---- home screen -------------------------------------------
         // Compact spacing on landscape/short screens so nothing clips.
@@ -611,7 +683,9 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         modeMouseBtn.setVisibility(hasKbd ? View.VISIBLE : View.GONE);
         subModeBtn.setVisibility(mouse ? View.VISIBLE : View.GONE);
         padTplBtn.setVisibility(pad ? View.VISIBLE : View.GONE);
+        editBtn.setVisibility(pad ? View.VISIBLE : View.GONE);
         kbdBtn.setVisibility(mouse ? View.VISIBLE : View.GONE);
+        if (!pad && padEditing) togglePadEdit();
         modePadBtn.setColorFilter(pad ? 0xFF4ADE80 : 0xFF8B98A8);
         modeMouseBtn.setColorFilter(mouse ? 0xFF4ADE80 : 0xFF8B98A8);
         if (!mouse) hideKeyboard();
@@ -644,6 +718,14 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         menu.show();
     }
 
+    private String padTplName() {
+        switch (padTpl) {
+            case PadOverlay.TPL_PS: return "PS2";
+            case PadOverlay.TPL_NINTENDO: return "switch";
+            default: return "xbox";
+        }
+    }
+
     /** Pad skin picker — same XInput wiring, different button art. */
     private void showPadTplMenu(View anchor) {
         android.view.ContextThemeWrapper dark =
@@ -655,12 +737,61 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                 .setChecked(padTpl == PadOverlay.TPL_PS);
         menu.getMenu().add(0, PadOverlay.TPL_XBOX, 0, "Xbox")
                 .setChecked(padTpl == PadOverlay.TPL_XBOX);
+        menu.getMenu().add(0, PadOverlay.TPL_NINTENDO, 0, "Nintendo")
+                .setChecked(padTpl == PadOverlay.TPL_NINTENDO);
         menu.getMenu().setGroupCheckable(0, true, true);
         menu.setOnMenuItemClickListener(item -> {
             padTpl = item.getItemId();
             padOverlay.setTemplate(padTpl);
-            padTplBtn.setText(padTpl == PadOverlay.TPL_PS ? "PS2" : "xbox");
+            padTplBtn.setText(padTplName());
             prefs.edit().putInt("pad_tpl", padTpl).apply();
+            savePadLayout();
+            return true;
+        });
+        menu.show();
+    }
+
+    // ---- pad layout editing ------------------------------------------
+
+    private void togglePadEdit() {
+        padEditing = !padEditing;
+        padOverlay.setEditing(padEditing);
+        editBar.setVisibility(padEditing ? View.VISIBLE : View.GONE);
+        editBtn.setText(padEditing ? "selesai" : "layout");
+        if (padEditing) {
+            android.widget.Toast.makeText(this,
+                    "geser kontrol untuk memindahkan",
+                    android.widget.Toast.LENGTH_SHORT).show();
+        } else {
+            savePadLayout();
+        }
+    }
+
+    private void savePadLayout() {
+        prefs.edit()
+                .putString("pad_layout", padOverlay.serialize())
+                .apply();
+    }
+
+    /** Reassign the XInput action of the selected button slot. */
+    private void showRemapMenu(View anchor) {
+        if (!padOverlay.selectedRemappable()) return;
+        android.view.ContextThemeWrapper dark =
+                new android.view.ContextThemeWrapper(
+                        this, android.R.style.Theme_Material);
+        android.widget.PopupMenu menu =
+                new android.widget.PopupMenu(dark, anchor);
+        int cur = padOverlay.selectedAction();
+        for (int i = 0; i < PadOverlay.ACTION_NAMES.length; i++) {
+            menu.getMenu().add(0, i, i, PadOverlay.ACTION_NAMES[i])
+                    .setChecked(i == cur);
+        }
+        menu.getMenu().setGroupCheckable(0, true, true);
+        menu.setOnMenuItemClickListener(item -> {
+            padOverlay.remapSelected(item.getItemId());
+            remapBtn.setText("aksi: "
+                    + PadOverlay.ACTION_NAMES[item.getItemId()]);
+            savePadLayout();
             return true;
         });
         menu.show();
