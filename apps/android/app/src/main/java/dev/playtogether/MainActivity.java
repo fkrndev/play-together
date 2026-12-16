@@ -177,7 +177,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
             remapBtn.setEnabled(remappable);
             int a = padOverlay.selectedAction();
             remapBtn.setText(remappable && a >= 0
-                    ? "aksi: " + PadOverlay.ACTION_NAMES[a] : "aksi");
+                    ? "Aksi: " + PadOverlay.ACTION_NAMES[a] : "Aksi");
         });
 
         statsView = new TextView(this);
@@ -224,13 +224,13 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         ebLp.setMargins(0, 0, 0, dp(10));
         editBar.setLayoutParams(ebLp);
         editBar.setVisibility(View.GONE);
-        // In-memory until "selesai" — that's what makes "batal" work.
+        // In-memory until "Selesai" — that's what makes "Batal" work.
         editBar.addView(modeBtn("−",
                 v -> padOverlay.nudgeSelected(1f / 1.1f)));
         editBar.addView(modeBtn("+",
                 v -> padOverlay.nudgeSelected(1.1f)));
         TextView alphaLbl = new TextView(this);
-        alphaLbl.setText("transparan");
+        alphaLbl.setText("Transparan");
         alphaLbl.setTextSize(11);
         alphaLbl.setTextColor(0xFF8B98A8);
         alphaLbl.setPadding(dp(8), 0, dp(2), 0);
@@ -252,20 +252,20 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                 });
         editBar.addView(alphaBar, new LinearLayout.LayoutParams(
                 dp(120), LinearLayout.LayoutParams.WRAP_CONTENT));
-        remapBtn = modeBtn("aksi", this::showRemapMenu);
+        remapBtn = modeBtn("Aksi", this::showRemapMenu);
         remapBtn.setEnabled(false);
         editBar.addView(remapBtn);
-        editBar.addView(modeBtn("reset", v -> {
+        editBar.addView(modeBtn("Reset", v -> {
             padOverlay.resetLayout();
             alphaBar.setProgress(80);
-            remapBtn.setText("aksi");
+            remapBtn.setText("Aksi");
             remapBtn.setEnabled(false);
         }));
-        Button batalBtn = modeBtn("batal", v -> closePadEditor(false));
+        Button batalBtn = modeBtn("Batal", v -> closePadEditor(false));
         batalBtn.setTextColor(0xFFFFFFFF);
         batalBtn.setBackground(strokedPill(0xFF991B1B, 0xFFDC2626, 16));
         editBar.addView(batalBtn);
-        Button doneBtn = modeBtn("selesai", v -> closePadEditor(true));
+        Button doneBtn = modeBtn("Selesai", v -> closePadEditor(true));
         doneBtn.setTextColor(0xFFFFFFFF);
         doneBtn.setBackground(strokedPill(0xFF166534, 0xFF22C55E, 16));
         editBar.addView(doneBtn);
@@ -358,7 +358,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                 getResources().getDisplayMetrics().widthPixels - dp(40));
         // template gamepad → dropdown
         LinearLayout tplRow = settingsRow(
-                "template gamepad", "skin tombol on-screen");
+                "Template gamepad", "Skin tombol on-screen");
         tplValue = new TextView(this);
         tplValue.setText(padTplName());
         tplValue.setTextSize(13);
@@ -369,8 +369,8 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                 setW, LinearLayout.LayoutParams.WRAP_CONTENT));
         // layout editor
         LinearLayout layRow = settingsRow(
-                "layout gamepad",
-                "posisi · ukuran · transparan · remap tombol");
+                "Layout gamepad",
+                "Posisi · ukuran · transparan · remap tombol");
         TextView chev = new TextView(this);
         chev.setText("›");
         chev.setTextSize(20);
@@ -402,7 +402,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         homePanel.addView(title, titleLp);
 
         TextView sub = new TextView(this);
-        sub.setText("main bareng, dari mana aja");
+        sub.setText("Main bareng, dari mana aja");
         sub.setTextSize(13);
         sub.setTextColor(0xFF8B98A8);
         LinearLayout.LayoutParams subLp = new LinearLayout.LayoutParams(
@@ -420,9 +420,9 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         homePanel.addView(card, new LinearLayout.LayoutParams(
                 cardW, LinearLayout.LayoutParams.WRAP_CONTENT));
 
-        hostField = field("kode 8 huruf dari teman");
+        hostField = field("Kode 8 huruf dari teman");
         hostField.setText(prefs.getString("last_host", "10.0.2.2:9777"));
-        pinField = field("pin 4 angka");
+        pinField = field("Pin 4 angka");
         pinField.setText(prefs.getString("last_pin", ""));
 
         if (land) {
@@ -442,7 +442,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
             colP.addView(fieldLabel("PIN"));
             colP.addView(pinField, margin(dp(0), dp(6), dp(0), dp(2)));
             TextView pinHint = new TextView(this);
-            pinHint.setText("kosongkan kalau sudah pernah tersambung");
+            pinHint.setText("Kosongkan kalau sudah pernah tersambung");
             pinHint.setTextSize(9);
             pinHint.setTextColor(0xFF5B6674);
             colP.addView(pinHint);
@@ -456,7 +456,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
             card.addView(fieldLabel("PIN"));
             card.addView(pinField, margin(dp(0), dp(6), dp(0), dp(4)));
             TextView pinHint = new TextView(this);
-            pinHint.setText("hanya untuk perangkat baru — kosongkan kalau sudah pernah tersambung");
+            pinHint.setText("Hanya untuk perangkat baru — kosongkan kalau sudah pernah tersambung");
             pinHint.setTextSize(10);
             pinHint.setTextColor(0xFF5B6674);
             card.addView(pinHint, margin(dp(2), 0, dp(0), dp(18)));
@@ -491,7 +491,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
 
         if (!land) {
             TextView foot = new TextView(this);
-            foot.setText("sentuh di luar kontrol = mouse · tombol kembali = berhenti");
+            foot.setText("Sentuh di luar kontrol = mouse · tombol kembali = berhenti");
             foot.setTextSize(11);
             foot.setTextColor(0xFF5B6674);
             LinearLayout.LayoutParams footLp = new LinearLayout.LayoutParams(
@@ -561,12 +561,12 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         if (s.contains("pin") || s.contains("pairing"))
             return "PIN salah atau perangkat belum dipairing ke host";
         if (s.contains("registered") || s.contains("unknown host"))
-            return "kode tidak dikenali — host sedang tidak berbagi";
+            return "Kode tidak dikenali — host sedang tidak berbagi";
         if (s.contains("timed out") || s.contains("timeout"))
-            return "timeout — host tidak bisa dijangkau";
+            return "Timeout — host tidak bisa dijangkau";
         if (s.contains("refused"))
-            return "koneksi ditolak oleh host";
-        return "gagal connect: " + raw;
+            return "Koneksi ditolak oleh host";
+        return "Gagal connect: " + raw;
     }
 
     /** One row per discovered LAN host: name + a join shortcut. */
@@ -574,7 +574,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         lanList.removeAllViews();
         if (lanHosts.isEmpty()) {
             TextView empty = new TextView(this);
-            empty.setText("mencari host di jaringan ini…");
+            empty.setText("Mencari host di jaringan ini…");
             empty.setTextSize(12);
             empty.setTextColor(0xFF5B6674);
             lanList.addView(empty, margin(0, dp(8), 0, 0));
@@ -768,8 +768,8 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     private String padTplName() {
         switch (padTpl) {
             case PadOverlay.TPL_PS: return "PS5";
-            case PadOverlay.TPL_NINTENDO: return "switch";
-            default: return "xbox";
+            case PadOverlay.TPL_NINTENDO: return "Switch";
+            default: return "Xbox";
         }
     }
 
@@ -855,21 +855,21 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         boolean hasKbd = (grants & 1) != 0, hasPad = (grants & 2) != 0;
         boolean mouse = controlMode == MODE_MOUSE;
         java.util.List<MenuRow> rows = new java.util.ArrayList<>();
-        if (hasPad) rows.add(new MenuRow("🎮  mode gamepad",
+        if (hasPad) rows.add(new MenuRow("🎮  Mode gamepad",
                 controlMode == MODE_PAD, false, () -> setMode(MODE_PAD)));
-        if (hasKbd) rows.add(new MenuRow("🖱  mode mouse",
+        if (hasKbd) rows.add(new MenuRow("🖱  Mode mouse",
                 mouse, false, () -> setMode(MODE_MOUSE)));
         if (hasKbd && mouse) {
-            rows.add(new MenuRow("sentuh langsung",
+            rows.add(new MenuRow("Sentuh langsung",
                     mouseMode == TouchPad.MODE_ABS, false,
                     () -> setMouseMode(TouchPad.MODE_ABS)));
-            rows.add(new MenuRow("touchpad",
+            rows.add(new MenuRow("Touchpad",
                     mouseMode == TouchPad.MODE_REL, false,
                     () -> setMouseMode(TouchPad.MODE_REL)));
-            rows.add(new MenuRow("keyboard", kbdVisible, false,
+            rows.add(new MenuRow("Keyboard", kbdVisible, false,
                     this::toggleKeyboard));
         }
-        rows.add(new MenuRow("keluar stream", false, true,
+        rows.add(new MenuRow("Keluar stream", false, true,
                 this::stopSession));
         showMenuSheet("PAUSED", rows);
     }
@@ -889,7 +889,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                 prefs.edit().putInt("pad_tpl", padTpl).apply();
             }));
         }
-        showMenuSheet("template gamepad", rows);
+        showMenuSheet("Template gamepad", rows);
     }
 
     // ---- pad layout editor (opened from settings) ---------------------
@@ -907,7 +907,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         padOverlay.setEditing(true);
         editBar.setVisibility(View.VISIBLE);
         android.widget.Toast.makeText(this,
-                "geser kontrol untuk memindahkan — tap untuk memilih",
+                "Geser kontrol untuk memindahkan — tap untuk memilih",
                 android.widget.Toast.LENGTH_SHORT).show();
     }
 
@@ -945,11 +945,11 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
             rows.add(new MenuRow(PadOverlay.ACTION_NAMES[i],
                     i == cur, false, () -> {
                         padOverlay.remapSelected(a);
-                        remapBtn.setText("aksi: "
+                        remapBtn.setText("Aksi: "
                                 + PadOverlay.ACTION_NAMES[a]);
                     }));
         }
-        showMenuSheet("ubah aksi tombol", rows);
+        showMenuSheet("Ubah aksi tombol", rows);
     }
 
     private void toggleKeyboard() {
@@ -1024,7 +1024,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                 statsLp.topMargin = (int) (surfaceView.getHeight() * 0.135f);
                 statsView.setLayoutParams(statsLp);
                 errView.setText("");
-                statusView.setText("menghubungkan ke host…");
+                statusView.setText("Menghubungkan ke host…");
                 statusView.setVisibility(View.VISIBLE);
                 applyControls();
             });
@@ -1103,7 +1103,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                     }
                 }
             } catch (Exception e) {
-                handler.post(() -> errView.setText("video: " + e));
+                handler.post(() -> errView.setText("Video: " + e));
             } finally {
                 if (codec != null) try { codec.stop(); codec.release(); } catch (Exception ignored) {}
             }
@@ -1132,7 +1132,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                 if (!hasOpus) {
                     android.util.Log.w("pt", "no opus decoder on this device");
                     handler.post(() -> android.widget.Toast.makeText(this,
-                            "audio off: decoder opus tidak ada di HP ini",
+                            "Audio off: decoder Opus tidak ada di HP ini",
                             android.widget.Toast.LENGTH_LONG).show());
                     return;
                 }
@@ -1305,7 +1305,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                 if (!PtNative.nativeAlive(session)) {
                     android.util.Log.w("pt", "connection lost");
                     android.widget.Toast.makeText(MainActivity.this,
-                            "koneksi putus",
+                            "Koneksi putus",
                             android.widget.Toast.LENGTH_LONG).show();
                     stopSession();
                     return;
@@ -1330,15 +1330,15 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                 if (aus <= 0) {
                     stallTicks = 0;
                     statusView.setText(shards <= 0
-                            ? "menghubungkan ke host…"
-                            : "menunggu keyframe dari host…");
+                            ? "Menghubungkan ke host…"
+                            : "Menunggu keyframe dari host…");
                     statusView.setVisibility(View.VISIBLE);
                 } else if (fps <= 0) {
                     // Mid-session stall — could also be a genuinely
                     // static host screen, so wait a few ticks before
                     // calling it a freeze.
                     if (++stallTicks >= 3) {
-                        statusView.setText("memulihkan stream…");
+                        statusView.setText("Memulihkan stream…");
                         statusView.setVisibility(View.VISIBLE);
                     }
                 } else {
@@ -1437,7 +1437,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                 }
                 if (session != 0) {
                     // Back opens the PPSSPP-style pause menu — the
-                    // explicit "keluar stream" row is what disconnects.
+                    // explicit "Keluar stream" row is what disconnects.
                     showPauseMenu();
                     backDownOurs = true;
                     return true;

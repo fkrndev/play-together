@@ -123,7 +123,7 @@
         engineReady = false;
         if (state === "connecting" || state === "connected") {
           state = "error";
-          lastError = "streaming engine berhenti mendadak";
+          lastError = "Streaming engine berhenti mendadak";
         }
       }),
       await listen("host://event", (ev) => {
@@ -141,7 +141,7 @@
         } else if (m.type === "exit") {
           if (hostPhase !== "idle" && !hostStopping) {
             hostError =
-              "host berhenti mendadak — mungkin port 9777 dipakai proses lain";
+              "Host berhenti mendadak — mungkin port 9777 dipakai proses lain";
           }
           hostPhase = "idle";
           hostId = "";
@@ -303,7 +303,7 @@
         Hubungkan ke PC kamu atau PC teman dalam mode desktop latensi rendah.
         <button class="reload" onclick={scan} disabled={scanning}>
           <RefreshCw size={12} />
-          {scanning ? "mencari…" : "Reload"}
+          {scanning ? "Mencari…" : "Reload"}
         </button>
       </p>
 
@@ -312,7 +312,7 @@
         <div class="pc" class:live={hostPhase === "live"}>
           <Monitor size={40} strokeWidth={1.2} class="pc-icon" />
           <div class="pc-name">PC INI</div>
-          <div class="pc-sub">{name || "kamu"}</div>
+          <div class="pc-sub">{name || "Kamu"}</div>
 
           {#if hostPhase === "idle"}
             <button class="share" onclick={startHost}>SHARE</button>
@@ -331,12 +331,12 @@
             </div>
             <button class="ghost copy" onclick={copyCode}>
               <Copy size={13} />
-              salin kode
+              Salin kode
             </button>
             <p class="hint">PIN hanya ditanya ke perangkat baru —
               perangkat yang sudah pernah tersambung langsung masuk.</p>
             <p class="peers">
-              {hostPeers > 0 ? `${hostPeers} pemain terhubung` : "menunggu pemain…"}
+              {hostPeers > 0 ? `${hostPeers} Pemain terhubung` : "Menunggu pemain…"}
             </p>
             <button class="danger share" onclick={stopHost}>STOP</button>
           {/if}
@@ -356,7 +356,7 @@
         {#if scanning && lanHosts.length === 0}
           <div class="pc placeholder">
             <span class="spinner"></span>
-            <div class="pc-sub">mencari PC di WiFi ini…</div>
+            <div class="pc-sub">Mencari PC di WiFi ini…</div>
           </div>
         {/if}
       </div>
@@ -368,8 +368,8 @@
         <input
           bind:value={code}
           placeholder={joinPath === "lan"
-            ? "langsung ke ip:port — LAN"
-            : "kode dari teman atau ip:port — WAN CONNECTION"}
+            ? "Langsung ke ip:port — LAN"
+            : "Kode dari teman atau ip:port — WAN"}
         />
         <input class="pin" bind:value={pin} placeholder="PIN" />
         {#if state === "connected" || state === "connecting"}
@@ -378,7 +378,7 @@
           </button>
         {:else}
           <button class="join" onclick={connect} disabled={!engineReady}>
-            {engineReady ? "Join" : "menyiapkan…"}
+            {engineReady ? "Join" : "Menyiapkan…"}
           </button>
         {/if}
       </div>
@@ -390,7 +390,7 @@
           {stats.fps.toFixed(0)} fps · {stats.latency_ms.toFixed(0)} ms ·
           {stats.rtt_ms} ms rtt
         {:else if state !== "idle"}
-          {state === "connecting" ? "menghubungkan…" : state}
+          {state === "connecting" ? "Menghubungkan…" : state}
         {/if}
       </p>
 
@@ -411,40 +411,40 @@
       <div class="card form">
         <label>
           Nama kamu
-          <input bind:value={name} placeholder="player" />
+          <input bind:value={name} placeholder="Nama" />
         </label>
       </div>
 
       <div class="card form">
         <h3>Saat berbagi</h3>
         <div class="grants">
-          <span>teman boleh pakai:</span>
+          <span>Teman boleh pakai:</span>
           <label class="check">
             <input type="checkbox" bind:checked={allowKbd} />
             <Keyboard size={16} />
-            mouse + keyboard
+            Mouse + keyboard
           </label>
           <label class="check">
             <input type="checkbox" bind:checked={allowPad} />
             <Gamepad2 size={16} />
-            gamepad
+            Gamepad
           </label>
         </div>
         <label>
-          bisukan audio dari (teman tidak dengar, kamu tetap dengar)
+          Bisukan audio dari (teman tidak dengar, kamu tetap dengar)
           <select bind:value={muteApp} onfocus={refreshAudioApps}>
-            <option value="">tidak ada</option>
+            <option value="">Tidak ada</option>
             {#each audioApps as a}
               <option value={a.name}>{a.name}</option>
             {/each}
           </select>
         </label>
         <label>
-          kualitas video
+          Kualitas video
           <select bind:value={quality}>
-            <option value="hemat">hemat — 3 Mbps · 30 fps</option>
-            <option value="seimbang">seimbang — 8 Mbps · 30 fps</option>
-            <option value="tajam">tajam — 15 Mbps · 60 fps</option>
+            <option value="hemat">Hemat — 3 Mbps · 30 fps</option>
+            <option value="seimbang">Seimbang — 8 Mbps · 30 fps</option>
+            <option value="tajam">Tajam — 15 Mbps · 60 fps</option>
           </select>
         </label>
       </div>
@@ -453,10 +453,10 @@
         <h3>Jaringan</h3>
         <button class="ghost inline" onclick={scan} disabled={scanning}>
           <RefreshCw size={14} />
-          {scanning ? "mencari…" : "Cari ulang PC di WiFi ini"}
+          {scanning ? "Mencari…" : "Cari ulang PC di WiFi ini"}
         </button>
         <p class="dim">
-          {lanHosts.length} PC ditemukan · engine {engineReady ? "siap" : "belum siap"}
+          {lanHosts.length} PC ditemukan · Engine {engineReady ? "siap" : "belum siap"}
         </p>
       </div>
     {/if}
