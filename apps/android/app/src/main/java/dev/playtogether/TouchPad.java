@@ -124,14 +124,17 @@ public class TouchPad extends View {
                                 relMove(ddx, ddy);
                             } else if (sepDown < DRAG_SEPARATION) {
                                 // Close fingers: vertical delta = scroll.
+                                // Natural/Winlator direction — content
+                                // follows the fingers: drag down shows
+                                // what is above (wheel up).
                                 scrollAcc += (int) ddy;
                                 while (scrollAcc >= SCROLL_STEP) {
                                     scrollAcc -= SCROLL_STEP;
-                                    listener.scroll(0, -1);
+                                    listener.scroll(0, 1);
                                 }
                                 while (scrollAcc <= -SCROLL_STEP) {
                                     scrollAcc += SCROLL_STEP;
-                                    listener.scroll(0, 1);
+                                    listener.scroll(0, -1);
                                 }
                             }
                         }

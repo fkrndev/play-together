@@ -71,6 +71,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     private static final int MODE_PAD = 0, MODE_MOUSE = 1;
     private FrameLayout root;
     private TouchPad touchPad;
+    private VirtualKeyboard vkbd;
     private Button remapBtn, gearBtn;
     private View menuSheet;             // open modal menu, if any
     private String editorSnapshot = "";
@@ -210,6 +211,18 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                 android.view.Gravity.CENTER));
         statusView.setVisibility(View.GONE);
         root.addView(statusView);
+
+        // Our own soft keyboard — the IME can be dismissed by the
+        // system or user mid-session, so typing uses this instead.
+        vkbd = new VirtualKeyboard(this);
+        vkbd.setListener((sc, down) -> {
+            if (session != 0) PtNative.nativeKey(session, sc, down);
+        });
+        vkbd.setVisibility(View.GONE);
+        root.addView(vkbd, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                android.view.Gravity.BOTTOM));
 
         // Pad layout editor bar — bottom-center while editing.
         editBar = new LinearLayout(this);
@@ -955,25 +968,19 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
 
     private void toggleKeyboard() {
         kbdVisible = !kbdVisible;
-        android.view.inputmethod.InputMethodManager imm =
-                (android.view.inputmethod.InputMethodManager)
-                        getSystemService(INPUT_METHOD_SERVICE);
         if (kbdVisible) {
-            surfaceView.requestFocus();
-            imm.showSoftInput(surfaceView,
-                    android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT);
+            vkbd.setVisibility(View.VISIBLE);
+            vkbd.bringToFront();
         } else {
             hideKeyboard();
         }
     }
 
     private void hideKeyboard() {
-        if (!kbdVisible && !surfaceView.hasWindowFocus()) return;
+        if (!kbdVisible) return;
         kbdVisible = false;
-        android.view.inputmethod.InputMethodManager imm =
-                (android.view.inputmethod.InputMethodManager)
-                        getSystemService(INPUT_METHOD_SERVICE);
-        imm.hideSoftInputFromWindow(surfaceView.getWindowToken(), 0);
+        vkbd.releaseAll();
+        vkbd.setVisibility(View.GONE);
     }
 
     /** One press+release of a PS/2 set-1 scancode (bit16 = extended). */
