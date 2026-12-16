@@ -32,6 +32,8 @@ public class TouchPad extends View {
     public static final int MODE_TOUCH = 0, MODE_CURSOR = 1;
 
     private static final long TAP_MS = 200;
+    private static final long DBL_MS = 350;           // double-tap window
+    private static final float DBL_TRAVEL = 40f;      // px snap radius
     private static final float TAP_TRAVEL = 14f;      // px
     private static final float ACCEL_THRESH = 6f;
     private static final float ACCEL = 1.5f;
@@ -52,7 +54,10 @@ public class TouchPad extends View {
     private float sepDownX, sepDownY;
     private int primaryId = -1, secondId = -1;
     private boolean absHolding;             // TOUCH: finger down => LMB held
+    private boolean tapDrag;                // CURSOR: 2nd tap held = LMB held
     private long twoFingerDownT;            // 2-finger tap detection
+    private float lastTapX, lastTapY;
+    private long lastTapT = -9999;
 
     public TouchPad(Context ctx) { super(ctx); }
 
@@ -67,6 +72,7 @@ public class TouchPad extends View {
     private void releaseHeld() {
         if (dragging) { listener.button(0, false); dragging = false; }
         if (absHolding) { listener.button(0, false); absHolding = false; }
+        if (tapDrag) { listener.button(0, false); tapDrag = false; }
     }
 
     private void norm(float x, float y, float[] out) {
@@ -87,12 +93,24 @@ public class TouchPad extends View {
                 downT = ev.getEventTime();
                 moved = false; dragging = false;
                 scrollAcc = 0; zoomAcc = 0;
+                boolean dbl = ev.getEventTime() - lastTapT < DBL_MS
+                        && Math.hypot(x - lastTapX, y - lastTapY)
+                            < DBL_TRAVEL;
                 if (mode == MODE_TOUCH) {
                     float[] n = new float[2];
-                    norm(x, y, n);
+                    // Snap a second tap onto the first tap's spot —
+                    // small finger jitter would otherwise land outside
+                    // Windows' ~4px double-click box and kill selection.
+                    norm(dbl ? lastTapX : x, dbl ? lastTapY : y, n);
                     listener.moveAbs(n[0], n[1]);
                     listener.button(0, true);
                     absHolding = true;
+                } else if (dbl) {
+                    // Tap-drag: second tap held presses LMB — this
+                    // down+the prior tap = a double-click, and the drag
+                    // that follows selects (e.g. text).
+                    listener.button(0, true);
+                    tapDrag = true;
                 }
                 return true;
             }
@@ -199,11 +217,14 @@ public class TouchPad extends View {
             }
             case MotionEvent.ACTION_UP:
             case MotionEvent.ACTION_CANCEL: {
+                boolean wasTapDrag = tapDrag;
                 releaseHeld();
                 if (!moved && ev.getEventTime() - downT < TAP_MS
                         && secondId < 0 && pid == primaryId) {
+                    lastTapX = x; lastTapY = y;
+                    lastTapT = ev.getEventTime();
                     // Single tap = left click (CURSOR; TOUCH held already).
-                    if (mode == MODE_CURSOR) {
+                    if (mode == MODE_CURSOR && !wasTapDrag) {
                         listener.button(0, true);
                         listener.button(0, false);
                     }

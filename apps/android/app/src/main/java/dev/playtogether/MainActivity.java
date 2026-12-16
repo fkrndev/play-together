@@ -149,12 +149,22 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         touchPad.setVisibility(View.GONE);
         touchPad.setListener(new TouchPad.Listener() {
             @Override public void moveRel(int dx, int dy) {
-                if (session != 0) PtNative.nativeMouseRel(session, dx, dy);
-                if (cursorView.getVisibility() == View.VISIBLE) {
-                    cursorX = Math.max(0, Math.min(root.getWidth(), cursorX + dx));
-                    cursorY = Math.max(0, Math.min(root.getHeight(), cursorY + dy));
-                    cursorView.setTranslationX(cursorX);
-                    cursorView.setTranslationY(cursorY);
+                // The client draws the cursor, so the host cursor must
+                // land exactly on it — send the drawn position as an
+                // absolute move, not a relative delta. Otherwise the
+                // two pointers drift and clicks land off-target.
+                if (cursorX < 0) {
+                    cursorX = root.getWidth() / 2f;
+                    cursorY = root.getHeight() / 2f;
+                }
+                cursorX = Math.max(0, Math.min(root.getWidth(), cursorX + dx));
+                cursorY = Math.max(0, Math.min(root.getHeight(), cursorY + dy));
+                cursorView.setTranslationX(cursorX);
+                cursorView.setTranslationY(cursorY);
+                if (session != 0) {
+                    PtNative.nativeMouseAbs(session,
+                            (int) (cursorX * 65535f / Math.max(1, root.getWidth())),
+                            (int) (cursorY * 65535f / Math.max(1, root.getHeight())));
                 }
             }
             @Override public void moveAbs(float nx, float ny) {
