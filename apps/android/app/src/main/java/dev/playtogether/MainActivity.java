@@ -82,6 +82,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     private int padTpl = PadOverlay.TPL_PS;
     private boolean kbdVisible = false;
     private boolean editorOpen = false;
+    private boolean backDownOurs = false;
 
     // LAN hosts discovered via NSD — serviceName (= host_id) →
     // [display name, ip:port], refreshed into `lanList` rows.
@@ -1376,8 +1377,37 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
 
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
-        if (session == 0) return super.dispatchKeyEvent(event);
         int code = event.getKeyCode();
+        // Back walks UI layers regardless of session state — handled
+        // before the session==0 early-out or the matching UP after a
+        // stopSession() would fall through to the system and exit.
+        if (code == KeyEvent.KEYCODE_BACK) {
+            if (event.getAction() == KeyEvent.ACTION_DOWN) {
+                if (editorOpen) {
+                    closePadEditor(false);
+                    backDownOurs = true;
+                    return true;
+                }
+                if (settingsPanel.getVisibility() == View.VISIBLE) {
+                    settingsPanel.setVisibility(View.GONE);
+                    backDownOurs = true;
+                    return true;
+                }
+                if (session != 0) {
+                    // Android Back is the session's exit — no on-screen
+                    // disconnect button, this is it.
+                    stopSession();
+                    backDownOurs = true;
+                    return true;
+                }
+                return super.dispatchKeyEvent(event); // home → default
+            }
+            // We consumed the DOWN, so the paired UP is ours too —
+            // swallow it or it would reach the system and finish().
+            if (backDownOurs) { backDownOurs = false; return true; }
+            return super.dispatchKeyEvent(event);
+        }
+        if (session == 0) return super.dispatchKeyEvent(event);
         boolean down = event.getAction() == KeyEvent.ACTION_DOWN
                 || event.getAction() == KeyEvent.ACTION_MULTIPLE;
         if (event.getAction() != KeyEvent.ACTION_DOWN
@@ -1402,17 +1432,6 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
             Integer sc = SCANCODES.get(code);
             if (sc != null) {
                 if (session != 0) PtNative.nativeKey(session, sc, down);
-                return true;
-            }
-            if (code == KeyEvent.KEYCODE_BACK && down) {
-                // Back walks UI layers first: pad editor → settings →
-                // then it's the session's exit (no on-screen button).
-                if (editorOpen) { closePadEditor(false); return true; }
-                if (settingsPanel.getVisibility() == View.VISIBLE) {
-                    settingsPanel.setVisibility(View.GONE);
-                    return true;
-                }
-                stopSession();
                 return true;
             }
             return true; // swallow other keys during a session
