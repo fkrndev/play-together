@@ -821,8 +821,12 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         final String label;
         final boolean checked, danger;
         final Runnable action;
+        final int icon;             // drawable res, 0 = none
         MenuRow(String l, boolean c, boolean d, Runnable a) {
-            label = l; checked = c; danger = d; action = a;
+            this(l, c, d, a, 0);
+        }
+        MenuRow(String l, boolean c, boolean d, Runnable a, int i) {
+            label = l; checked = c; danger = d; action = a; icon = i;
         }
     }
 
@@ -855,6 +859,16 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
             row.setOrientation(LinearLayout.HORIZONTAL);
             row.setGravity(android.view.Gravity.CENTER_VERTICAL);
             row.setPadding(dp(14), dp(12), dp(14), dp(12));
+            if (r.icon != 0) {
+                android.widget.ImageView ic =
+                        new android.widget.ImageView(this);
+                ic.setImageResource(r.icon);
+                ic.setColorFilter(r.danger ? 0xFFF87171 : 0xFFC9D4E0);
+                LinearLayout.LayoutParams ilp =
+                        new LinearLayout.LayoutParams(dp(20), dp(20));
+                ilp.setMargins(0, 0, dp(12), 0);
+                row.addView(ic, ilp);
+            }
             TextView lbl = new TextView(this);
             lbl.setText(r.label);
             lbl.setTextSize(14);
@@ -894,22 +908,22 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                 hasKbd = (grants & 2) != 0,
                 hasPad = (grants & 4) != 0;
         java.util.List<MenuRow> rows = new java.util.ArrayList<>();
-        if (hasPad) rows.add(new MenuRow("🎮  Mode console",
+        if (hasPad) rows.add(new MenuRow("Mode console",
                 controlMode == MODE_CONSOLE, false,
-                () -> setMode(MODE_CONSOLE)));
+                () -> setMode(MODE_CONSOLE), R.drawable.ic_gamepad));
         if (hasMouse || hasKbd) {
             String what = hasMouse && hasKbd ? "(Mouse + keyboard)"
                     : hasMouse ? "(Mouse only)" : "(Keyboard only)";
-            rows.add(new MenuRow("🖥  Mode PC  " + what,
+            rows.add(new MenuRow("Mode PC  " + what,
                     controlMode == MODE_PC, false,
-                    () -> setMode(MODE_PC)));
+                    () -> setMode(MODE_PC), R.drawable.ic_mouse));
         }
         if (controlMode == MODE_PC && hasKbd) {
             rows.add(new MenuRow("Keyboard", kbdVisible, false,
-                    this::toggleKeyboard));
+                    this::toggleKeyboard, R.drawable.ic_keyboard));
         }
         rows.add(new MenuRow("Keluar stream", false, true,
-                this::stopSession));
+                this::stopSession, R.drawable.ic_close));
         showMenuSheet("PAUSED", rows);
     }
 
