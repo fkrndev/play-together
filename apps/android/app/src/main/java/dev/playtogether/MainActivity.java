@@ -72,15 +72,15 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     private TouchPad touchPad;
     private LinearLayout modeBar;
     private ImageButton modePadBtn, modeMouseBtn, kbdBtn;
-    private Button subModeBtn, padTplBtn, editBtn, remapBtn, layarBtn;
-    private LinearLayout editBar;
-    private int viewRegion = 0;
+    private Button subModeBtn, remapBtn;
+    private TextView tplValue;
+    private LinearLayout editBar, settingsPanel;
     private volatile int grants = 0x3;
     private int controlMode = -1;      // picked once grants arrive
     private int mouseMode = TouchPad.MODE_REL;
     private int padTpl = PadOverlay.TPL_PS;
     private boolean kbdVisible = false;
-    private boolean padEditing = false;
+    private boolean editorOpen = false;
 
     // LAN hosts discovered via NSD — serviceName (= host_id) →
     // [display name, ip:port], refreshed into `lanList` rows.
@@ -166,7 +166,6 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                 FrameLayout.LayoutParams.MATCH_PARENT));
 
         prefs = getSharedPreferences("pt", MODE_PRIVATE);
-        viewRegion = prefs.getInt("view_region", 0);
         padTpl = prefs.getInt("pad_tpl", PadOverlay.TPL_PS);
         padOverlay.setTemplate(padTpl);
         String savedLayout = prefs.getString("pad_layout", "");
@@ -231,30 +230,8 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                 0, 0, R.drawable.ic_chevron_down, 0);
         subModeBtn.setCompoundDrawablePadding(dp(4));
         kbdBtn = iconBtn(R.drawable.ic_keyboard, v -> toggleKeyboard());
-        padTplBtn = modeBtn(padTplName(), this::showPadTplMenu);
-        padTplBtn.setBackground(strokedPill(0x33FFFFFF, 0x55FFFFFF, 16));
-        padTplBtn.setCompoundDrawablesWithIntrinsicBounds(
-                0, 0, R.drawable.ic_chevron_down, 0);
-        padTplBtn.setCompoundDrawablePadding(dp(4));
-        editBtn = modeBtn("layout", v -> togglePadEdit());
-        editBtn.setBackground(strokedPill(0x33FFFFFF, 0x55FFFFFF, 16));
-        layarBtn = modeBtn(
-                viewRegion == 0 ? "layar" : VIEW_NAMES[viewRegion],
-                this::showViewMenu);
-        layarBtn.setBackground(strokedPill(0x33FFFFFF, 0x55FFFFFF, 16));
-        layarBtn.setCompoundDrawablesWithIntrinsicBounds(
-                0, 0, R.drawable.ic_chevron_down, 0);
-        layarBtn.setCompoundDrawablePadding(dp(4));
-        // Pivots need real view size — reapply on every layout pass
-        // (first frame, rotation, IME resize).
-        surfaceView.addOnLayoutChangeListener(
-                (v, l, t, r, b, ol, ot, orr, ob) -> applyViewRegion());
-        applyViewRegion();
         modeBar.addView(modePadBtn);
         modeBar.addView(modeMouseBtn);
-        modeBar.addView(padTplBtn);
-        modeBar.addView(editBtn);
-        modeBar.addView(layarBtn);
         modeBar.addView(subModeBtn);
         modeBar.addView(kbdBtn);
         root.addView(modeBar);
@@ -316,6 +293,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
             remapBtn.setEnabled(false);
             savePadLayout();
         }));
+        editBar.addView(modeBtn("selesai", v -> closePadEditor()));
         root.addView(editBar);
 
         // ---- home screen -------------------------------------------
@@ -345,6 +323,68 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         root.addView(homeScroll, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT));
+
+        // ---- settings page -------------------------------------------
+        // Sits above the home screen; hidden rows expand as features
+        // land. Gamepad template + the layout editor live here so the
+        // in-session remote bar stays minimal.
+        settingsPanel = new LinearLayout(this);
+        settingsPanel.setOrientation(LinearLayout.VERTICAL);
+        settingsPanel.setPadding(dp(20), dp(44), dp(20), dp(20));
+        settingsPanel.setBackgroundColor(0xF00B111C);
+        settingsPanel.setVisibility(View.GONE);
+        root.addView(settingsPanel, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT));
+
+        LinearLayout setHead = new LinearLayout(this);
+        setHead.setOrientation(LinearLayout.HORIZONTAL);
+        setHead.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        TextView back = new TextView(this);
+        back.setText("‹");
+        back.setTextSize(30);
+        back.setTextColor(0xFF8B98A8);
+        back.setPadding(dp(4), 0, dp(14), dp(4));
+        back.setOnClickListener(
+                v -> settingsPanel.setVisibility(View.GONE));
+        setHead.addView(back);
+        TextView setTitle = new TextView(this);
+        setTitle.setText("PENGATURAN");
+        setTitle.setTextSize(17);
+        setTitle.setTypeface(null, android.graphics.Typeface.BOLD);
+        setTitle.setTextColor(0xFFFFFFFF);
+        setTitle.setLetterSpacing(0.12f);
+        setHead.addView(setTitle);
+        settingsPanel.addView(setHead,
+                margin(dp(0), 0, dp(0), dp(20)));
+
+        int setW = Math.min(dp(440),
+                getResources().getDisplayMetrics().widthPixels - dp(40));
+        // template gamepad → dropdown
+        LinearLayout tplRow = settingsRow(
+                "template gamepad", "skin tombol on-screen");
+        tplValue = new TextView(this);
+        tplValue.setText(padTplName());
+        tplValue.setTextSize(13);
+        tplValue.setTextColor(0xFF4ADE80);
+        tplRow.addView(tplValue);
+        tplRow.setOnClickListener(this::showPadTplMenu);
+        settingsPanel.addView(tplRow, new LinearLayout.LayoutParams(
+                setW, LinearLayout.LayoutParams.WRAP_CONTENT));
+        // layout editor
+        LinearLayout layRow = settingsRow(
+                "layout gamepad",
+                "posisi · ukuran · transparan · remap tombol");
+        TextView chev = new TextView(this);
+        chev.setText("›");
+        chev.setTextSize(20);
+        chev.setTextColor(0xFF8B98A8);
+        layRow.addView(chev);
+        layRow.setOnClickListener(v -> openPadEditor());
+        LinearLayout.LayoutParams layLp = new LinearLayout.LayoutParams(
+                setW, LinearLayout.LayoutParams.WRAP_CONTENT);
+        layLp.setMargins(0, dp(12), 0, 0);
+        settingsPanel.addView(layRow, layLp);
 
         // Logo: app icon (hidden in landscape).
         if (!land) {
@@ -452,6 +492,16 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         homePanel.addView(lanList, new LinearLayout.LayoutParams(
                 cardW, LinearLayout.LayoutParams.WRAP_CONTENT));
         refreshLanList();
+
+        Button settingsBtn = modeBtn("⚙  pengaturan",
+                v -> settingsPanel.setVisibility(View.VISIBLE));
+        settingsBtn.setBackground(strokedPill(
+                0x3315202E, 0x55384656, 16));
+        LinearLayout.LayoutParams setLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        setLp.setMargins(0, dp(18), 0, 0);
+        homePanel.addView(settingsBtn, setLp);
 
         if (!land) {
             TextView foot = new TextView(this);
@@ -626,6 +676,31 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         return t;
     }
 
+    /** Settings row: [title + hint] column then a slot for a trailing
+     * widget (value label or chevron) added by the caller. */
+    private LinearLayout settingsRow(String title, String sub) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        row.setBackground(strokedPill(0xFF151D2B, 0xFF2A3648, 14));
+        row.setPadding(dp(16), dp(14), dp(16), dp(14));
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        TextView t = new TextView(this);
+        t.setText(title);
+        t.setTextSize(14);
+        t.setTextColor(0xFFFFFFFF);
+        col.addView(t);
+        TextView s = new TextView(this);
+        s.setText(sub);
+        s.setTextSize(11);
+        s.setTextColor(0xFF5B6674);
+        col.addView(s);
+        row.addView(col, new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        return row;
+    }
+
     private LinearLayout.LayoutParams margin(int l, int t, int r, int b) {
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
@@ -697,11 +772,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         modePadBtn.setVisibility(hasPad ? View.VISIBLE : View.GONE);
         modeMouseBtn.setVisibility(hasKbd ? View.VISIBLE : View.GONE);
         subModeBtn.setVisibility(mouse ? View.VISIBLE : View.GONE);
-        padTplBtn.setVisibility(pad ? View.VISIBLE : View.GONE);
-        editBtn.setVisibility(pad ? View.VISIBLE : View.GONE);
-        layarBtn.setVisibility((pad || mouse) ? View.VISIBLE : View.GONE);
         kbdBtn.setVisibility(mouse ? View.VISIBLE : View.GONE);
-        if (!pad && padEditing) togglePadEdit();
         modePadBtn.setColorFilter(pad ? 0xFF4ADE80 : 0xFF8B98A8);
         modeMouseBtn.setColorFilter(mouse ? 0xFF4ADE80 : 0xFF8B98A8);
         if (!mouse) hideKeyboard();
@@ -759,7 +830,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         menu.setOnMenuItemClickListener(item -> {
             padTpl = item.getItemId();
             padOverlay.setTemplate(padTpl);
-            padTplBtn.setText(padTplName());
+            tplValue.setText(padTplName());
             prefs.edit().putInt("pad_tpl", padTpl).apply();
             savePadLayout();
             return true;
@@ -767,76 +838,34 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         menu.show();
     }
 
-    // ---- split-screen view zoom ---------------------------------------
-    //
-    // Pick which part of the shared host screen fills the phone —
-    // halves for 2-player split-screen, quadrants for 4-player.
-    // The SurfaceView is compositor-scaled around the region's anchor
-    // corner; ABS touches are remapped into the same rect.
+    // ---- pad layout editor (opened from settings) ---------------------
 
-    // [scaleX, scaleY, regL, regT, regR, regB]
-    private static final float[][] VIEW_REGIONS = {
-            {1, 1, 0, 0, 1, 1},             // penuh
-            {1, 2, 0, 0, 1, 0.5f},          // atas
-            {1, 2, 0, 0.5f, 1, 1},          // bawah
-            {2, 1, 0, 0, 0.5f, 1},          // kiri
-            {2, 1, 0.5f, 0, 1, 1},          // kanan
-            {2, 2, 0, 0, 0.5f, 0.5f},       // kiri atas
-            {2, 2, 0.5f, 0, 1, 0.5f},       // kanan atas
-            {2, 2, 0, 0.5f, 0.5f, 1},       // kiri bawah
-            {2, 2, 0.5f, 0.5f, 1, 1},       // kanan bawah
-    };
-    private static final String[] VIEW_NAMES = {
-            "penuh", "atas", "bawah", "kiri", "kanan",
-            "kiri atas", "kanan atas", "kiri bawah", "kanan bawah"};
-
-    private void applyViewRegion() {
-        float[] r = VIEW_REGIONS[viewRegion];
-        surfaceView.post(() -> {
-            // Anchor the scale at the region's edge so it fills screen.
-            surfaceView.setPivotX(r[2] * surfaceView.getWidth());
-            surfaceView.setPivotY(r[3] * surfaceView.getHeight());
-            surfaceView.setScaleX(r[0]);
-            surfaceView.setScaleY(r[1]);
-        });
-        touchPad.setRegion(r[2], r[3], r[4], r[5]);
+    private void openPadEditor() {
+        editorOpen = true;
+        settingsPanel.setVisibility(View.GONE);
+        homeScroll.setVisibility(View.GONE);
+        waveView.setVisibility(View.GONE);
+        padOverlay.bringToFront();
+        editBar.bringToFront();
+        padOverlay.setVisibility(View.VISIBLE);
+        padOverlay.setEditing(true);
+        editBar.setVisibility(View.VISIBLE);
+        android.widget.Toast.makeText(this,
+                "geser kontrol untuk memindahkan — tap untuk memilih",
+                android.widget.Toast.LENGTH_SHORT).show();
     }
 
-    private void showViewMenu(View anchor) {
-        android.view.ContextThemeWrapper dark =
-                new android.view.ContextThemeWrapper(
-                        this, android.R.style.Theme_Material);
-        android.widget.PopupMenu menu =
-                new android.widget.PopupMenu(dark, anchor);
-        for (int i = 0; i < VIEW_NAMES.length; i++) {
-            menu.getMenu().add(0, i, i, VIEW_NAMES[i])
-                    .setChecked(i == viewRegion);
-        }
-        menu.getMenu().setGroupCheckable(0, true, true);
-        menu.setOnMenuItemClickListener(item -> {
-            viewRegion = item.getItemId();
-            layarBtn.setText(viewRegion == 0
-                    ? "layar" : VIEW_NAMES[viewRegion]);
-            applyViewRegion();
-            prefs.edit().putInt("view_region", viewRegion).apply();
-            return true;
-        });
-        menu.show();
-    }
-
-    // ---- pad layout editing ------------------------------------------
-
-    private void togglePadEdit() {
-        padEditing = !padEditing;
-        padOverlay.setEditing(padEditing);
-        editBar.setVisibility(padEditing ? View.VISIBLE : View.GONE);
-        editBtn.setText(padEditing ? "selesai" : "layout");
-        if (padEditing) {
-            android.widget.Toast.makeText(this,
-                    "geser kontrol untuk memindahkan",
-                    android.widget.Toast.LENGTH_SHORT).show();
+    private void closePadEditor() {
+        editorOpen = false;
+        savePadLayout();
+        padOverlay.setEditing(false);
+        editBar.setVisibility(View.GONE);
+        if (session == 0) {
+            padOverlay.setVisibility(View.GONE);
+            homeScroll.setVisibility(View.VISIBLE);
+            waveView.setVisibility(View.VISIBLE);
         } else {
-            savePadLayout();
+            applyControls();
         }
     }
 
@@ -931,6 +960,8 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                     .putString("last_pin", pin)
                     .apply();
             handler.post(() -> {
+                if (editorOpen) closePadEditor();
+                settingsPanel.setVisibility(View.GONE);
                 homeScroll.setVisibility(View.GONE);
                 waveView.setVisibility(View.GONE);
                 // Park the stats badge just under the pad's meta row
@@ -1355,8 +1386,13 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                 return true;
             }
             if (code == KeyEvent.KEYCODE_BACK && down) {
-                // Android Back is the session's exit — no on-screen
-                // disconnect button, this is it.
+                // Back walks UI layers first: pad editor → settings →
+                // then it's the session's exit (no on-screen button).
+                if (editorOpen) { closePadEditor(); return true; }
+                if (settingsPanel.getVisibility() == View.VISIBLE) {
+                    settingsPanel.setVisibility(View.GONE);
+                    return true;
+                }
                 stopSession();
                 return true;
             }
