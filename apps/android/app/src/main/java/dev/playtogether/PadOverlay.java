@@ -134,6 +134,11 @@ public class PadOverlay extends View {
     private int w, h, mind;
     private Bitmap bmpDpad, bmpLStick, bmpRStick;
 
+    @Override
+    protected void onSizeChanged(int nw, int nh, int ow, int oh) {
+        w = nw; h = nh; mind = Math.min(nw, nh);
+    }
+
     private Bitmap res(int id) {
         return BitmapFactory.decodeResource(getResources(), id);
     }

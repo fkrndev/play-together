@@ -72,7 +72,8 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     private TouchPad touchPad;
     private LinearLayout modeBar;
     private ImageButton modePadBtn, modeMouseBtn, kbdBtn;
-    private Button subModeBtn, remapBtn;
+    private Button subModeBtn, remapBtn, gearBtn;
+    private String editorSnapshot = "";
     private TextView tplValue;
     private LinearLayout editBar, settingsPanel;
     private volatile int grants = 0x3;
@@ -250,14 +251,11 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         ebLp.setMargins(0, 0, 0, dp(10));
         editBar.setLayoutParams(ebLp);
         editBar.setVisibility(View.GONE);
-        editBar.addView(modeBtn("−", v -> {
-            padOverlay.nudgeSelected(1f / 1.1f);
-            savePadLayout();
-        }));
-        editBar.addView(modeBtn("+", v -> {
-            padOverlay.nudgeSelected(1.1f);
-            savePadLayout();
-        }));
+        // In-memory until "selesai" — that's what makes "batal" work.
+        editBar.addView(modeBtn("−",
+                v -> padOverlay.nudgeSelected(1f / 1.1f)));
+        editBar.addView(modeBtn("+",
+                v -> padOverlay.nudgeSelected(1.1f)));
         TextView alphaLbl = new TextView(this);
         alphaLbl.setText("transparan");
         alphaLbl.setTextSize(11);
@@ -277,9 +275,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                     public void onStartTrackingTouch(
                             android.widget.SeekBar s) {}
                     public void onStopTrackingTouch(
-                            android.widget.SeekBar s) {
-                        savePadLayout();
-                    }
+                            android.widget.SeekBar s) {}
                 });
         editBar.addView(alphaBar, new LinearLayout.LayoutParams(
                 dp(120), LinearLayout.LayoutParams.WRAP_CONTENT));
@@ -291,9 +287,15 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
             alphaBar.setProgress(80);
             remapBtn.setText("aksi");
             remapBtn.setEnabled(false);
-            savePadLayout();
         }));
-        editBar.addView(modeBtn("selesai", v -> closePadEditor()));
+        Button batalBtn = modeBtn("batal", v -> closePadEditor(false));
+        batalBtn.setTextColor(0xFFFFFFFF);
+        batalBtn.setBackground(strokedPill(0xFF991B1B, 0xFFDC2626, 16));
+        editBar.addView(batalBtn);
+        Button doneBtn = modeBtn("selesai", v -> closePadEditor(true));
+        doneBtn.setTextColor(0xFFFFFFFF);
+        doneBtn.setBackground(strokedPill(0xFF166534, 0xFF22C55E, 16));
+        editBar.addView(doneBtn);
         root.addView(editBar);
 
         // ---- home screen -------------------------------------------
@@ -323,6 +325,27 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         root.addView(homeScroll, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT));
+
+        // Gear — top-right corner of the home screen, icon only.
+        gearBtn = new Button(this);
+        gearBtn.setText("⚙");
+        gearBtn.setTextSize(20);
+        gearBtn.setTextColor(0xFF8B98A8);
+        gearBtn.setAllCaps(false);
+        gearBtn.setMinWidth(0);
+        gearBtn.setMinHeight(0);
+        gearBtn.setMinimumWidth(0);
+        gearBtn.setMinimumHeight(0);
+        gearBtn.setPadding(dp(10), dp(6), dp(10), dp(6));
+        gearBtn.setBackground(strokedPill(0x3315202E, 0x55384656, 14));
+        gearBtn.setOnClickListener(
+                v -> settingsPanel.setVisibility(View.VISIBLE));
+        FrameLayout.LayoutParams gearLp = new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                android.view.Gravity.TOP | android.view.Gravity.END);
+        gearLp.setMargins(0, dp(14), dp(14), 0);
+        root.addView(gearBtn, gearLp);
 
         // ---- settings page -------------------------------------------
         // Sits above the home screen; hidden rows expand as features
@@ -492,16 +515,6 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         homePanel.addView(lanList, new LinearLayout.LayoutParams(
                 cardW, LinearLayout.LayoutParams.WRAP_CONTENT));
         refreshLanList();
-
-        Button settingsBtn = modeBtn("⚙  pengaturan",
-                v -> settingsPanel.setVisibility(View.VISIBLE));
-        settingsBtn.setBackground(strokedPill(
-                0x3315202E, 0x55384656, 16));
-        LinearLayout.LayoutParams setLp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT);
-        setLp.setMargins(0, dp(18), 0, 0);
-        homePanel.addView(settingsBtn, setLp);
 
         if (!land) {
             TextView foot = new TextView(this);
@@ -807,7 +820,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
 
     private String padTplName() {
         switch (padTpl) {
-            case PadOverlay.TPL_PS: return "PS2";
+            case PadOverlay.TPL_PS: return "PS5";
             case PadOverlay.TPL_NINTENDO: return "switch";
             default: return "xbox";
         }
@@ -820,7 +833,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                         this, android.R.style.Theme_Material);
         android.widget.PopupMenu menu =
                 new android.widget.PopupMenu(dark, anchor);
-        menu.getMenu().add(0, PadOverlay.TPL_PS, 0, "PS2")
+        menu.getMenu().add(0, PadOverlay.TPL_PS, 0, "PS5")
                 .setChecked(padTpl == PadOverlay.TPL_PS);
         menu.getMenu().add(0, PadOverlay.TPL_XBOX, 0, "Xbox")
                 .setChecked(padTpl == PadOverlay.TPL_XBOX);
@@ -832,7 +845,6 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
             padOverlay.setTemplate(padTpl);
             tplValue.setText(padTplName());
             prefs.edit().putInt("pad_tpl", padTpl).apply();
-            savePadLayout();
             return true;
         });
         menu.show();
@@ -842,9 +854,11 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
 
     private void openPadEditor() {
         editorOpen = true;
+        editorSnapshot = padOverlay.serialize();
         settingsPanel.setVisibility(View.GONE);
         homeScroll.setVisibility(View.GONE);
         waveView.setVisibility(View.GONE);
+        gearBtn.setVisibility(View.GONE);
         padOverlay.bringToFront();
         editBar.bringToFront();
         padOverlay.setVisibility(View.VISIBLE);
@@ -855,15 +869,19 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                 android.widget.Toast.LENGTH_SHORT).show();
     }
 
-    private void closePadEditor() {
+    /** save=false restores the snapshot taken on open (batal). */
+    private void closePadEditor(boolean save) {
         editorOpen = false;
-        savePadLayout();
+        if (save) savePadLayout();
+        else if (!editorSnapshot.isEmpty())
+            padOverlay.restore(editorSnapshot);
         padOverlay.setEditing(false);
         editBar.setVisibility(View.GONE);
         if (session == 0) {
             padOverlay.setVisibility(View.GONE);
             homeScroll.setVisibility(View.VISIBLE);
             waveView.setVisibility(View.VISIBLE);
+            gearBtn.setVisibility(View.VISIBLE);
         } else {
             applyControls();
         }
@@ -893,7 +911,6 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
             padOverlay.remapSelected(item.getItemId());
             remapBtn.setText("aksi: "
                     + PadOverlay.ACTION_NAMES[item.getItemId()]);
-            savePadLayout();
             return true;
         });
         menu.show();
@@ -960,8 +977,9 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                     .putString("last_pin", pin)
                     .apply();
             handler.post(() -> {
-                if (editorOpen) closePadEditor();
+                if (editorOpen) closePadEditor(true);
                 settingsPanel.setVisibility(View.GONE);
+                gearBtn.setVisibility(View.GONE);
                 homeScroll.setVisibility(View.GONE);
                 waveView.setVisibility(View.GONE);
                 // Park the stats badge just under the pad's meta row
@@ -997,6 +1015,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         handler.post(this::applyControls);
         homeScroll.setVisibility(View.VISIBLE);
         waveView.setVisibility(View.VISIBLE);
+        gearBtn.setVisibility(View.VISIBLE);
         statsView.setText("");
         stallTicks = 0;
         statusView.setVisibility(View.GONE);
@@ -1388,7 +1407,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
             if (code == KeyEvent.KEYCODE_BACK && down) {
                 // Back walks UI layers first: pad editor → settings →
                 // then it's the session's exit (no on-screen button).
-                if (editorOpen) { closePadEditor(); return true; }
+                if (editorOpen) { closePadEditor(false); return true; }
                 if (settingsPanel.getVisibility() == View.VISIBLE) {
                     settingsPanel.setVisibility(View.GONE);
                     return true;
