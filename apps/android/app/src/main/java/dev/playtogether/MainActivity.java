@@ -890,7 +890,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         java.util.List<MenuRow> rows = new java.util.ArrayList<>();
         if (hasPad) rows.add(new MenuRow("🎮  Mode gamepad",
                 controlMode == MODE_PAD, false, () -> setMode(MODE_PAD)));
-        if (hasKbd) rows.add(new MenuRow("🖱  Mode mouse",
+        if (hasKbd) rows.add(new MenuRow("🖱  Mode touch",
                 mouse, false, () -> setMode(MODE_MOUSE)));
         if (hasKbd && mouse) {
             rows.add(new MenuRow("Sentuh langsung",
