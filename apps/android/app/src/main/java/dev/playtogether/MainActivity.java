@@ -45,7 +45,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     private EditText pinField;
     private Button connectBtn;
     private FrameLayout.LayoutParams statsLp;
-    private TextView statsView;
+    private TextView statsView, statusView;
     private TextView errView;
     private PadOverlay padOverlay;
     private android.content.SharedPreferences prefs;
@@ -179,6 +179,21 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                 android.view.Gravity.TOP | android.view.Gravity.CENTER_HORIZONTAL);
         statsView.setLayoutParams(statsLp);
         root.addView(statsView);
+
+        // Center-screen status while the first frame is still inbound —
+        // without it the pre-keyframe phase is just a black screen.
+        statusView = new TextView(this);
+        statusView.setTextColor(0xFFC9D4E0);
+        statusView.setTextSize(13);
+        statusView.setBackground(strokedPill(0xB0101824, 0x55384656, 14));
+        statusView.setPadding(dp(16), dp(8), dp(16), dp(8));
+        statusView.setGravity(android.view.Gravity.CENTER);
+        statusView.setLayoutParams(new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                android.view.Gravity.CENTER));
+        statusView.setVisibility(View.GONE);
+        root.addView(statusView);
 
         // ---- mode bar (top-center): 🎮 / 🖱 switch + mouse sub-mode + ⌨
         modeBar = new LinearLayout(this);
@@ -400,6 +415,20 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     }
 
     // ---- ui helpers -------------------------------------------------
+
+    /** `"aus=42"` → 42 from the compact stats string; -1 if missing. */
+    private static long statNum(String line, String key) {
+        int i = line.indexOf(key + "=");
+        if (i < 0) return -1;
+        i += key.length() + 1;
+        int j = i;
+        while (j < line.length() && Character.isDigit(line.charAt(j))) j++;
+        try {
+            return Long.parseLong(line.substring(i, j));
+        } catch (NumberFormatException e) {
+            return -1;
+        }
+    }
 
     /** Raw connect errors → one-line Bahasa hints users can act on. */
     private String friendlyError(String raw) {
@@ -704,6 +733,8 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                 statsLp.topMargin = (int) (surfaceView.getHeight() * 0.135f);
                 statsView.setLayoutParams(statsLp);
                 errView.setText("");
+                statusView.setText("menghubungkan ke host…");
+                statusView.setVisibility(View.VISIBLE);
                 applyControls();
             });
             startVideo(h);
@@ -731,6 +762,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         homeScroll.setVisibility(View.VISIBLE);
         waveView.setVisibility(View.VISIBLE);
         statsView.setText("");
+        statusView.setVisibility(View.GONE);
         connectBtn.setEnabled(true);
         connectBtn.setText("CONNECT");
     }
@@ -985,12 +1017,24 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                     return;
                 }
                 // Full counters go to logcat; users only see fps + latency.
+                String raw = PtNative.nativeStats(session);
                 android.util.Log.i("pt",
-                        PtNative.nativeStats(session)
+                        raw
                         + " a_in=" + aIn + " a_out=" + aOut + " a_pcm=" + aPcm
                         + " [" + aFmt + "]");
                 String[] p = PtNative.nativePerf(session).split(" ");
                 statsView.setText(p[0] + " fps · " + p[1] + " ms");
+                // Pre-first-frame stage text so the black screen explains
+                // itself; aus>0 means at least one frame has been drawn.
+                long aus = statNum(raw, "aus"), shards = statNum(raw, "shards");
+                if (aus <= 0) {
+                    statusView.setText(shards <= 0
+                            ? "menghubungkan ke host…"
+                            : "menunggu keyframe dari host…");
+                    statusView.setVisibility(View.VISIBLE);
+                } else {
+                    statusView.setVisibility(View.GONE);
+                }
                 int g = PtNative.nativeGrants(session);
                 if (g != grants) {
                     grants = g;
