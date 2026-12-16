@@ -72,8 +72,9 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     private TouchPad touchPad;
     private LinearLayout modeBar;
     private ImageButton modePadBtn, modeMouseBtn, kbdBtn;
-    private Button subModeBtn, padTplBtn, editBtn, remapBtn;
+    private Button subModeBtn, padTplBtn, editBtn, remapBtn, layarBtn;
     private LinearLayout editBar;
+    private int viewRegion = 0;
     private volatile int grants = 0x3;
     private int controlMode = -1;      // picked once grants arrive
     private int mouseMode = TouchPad.MODE_REL;
@@ -165,6 +166,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                 FrameLayout.LayoutParams.MATCH_PARENT));
 
         prefs = getSharedPreferences("pt", MODE_PRIVATE);
+        viewRegion = prefs.getInt("view_region", 0);
         padTpl = prefs.getInt("pad_tpl", PadOverlay.TPL_PS);
         padOverlay.setTemplate(padTpl);
         String savedLayout = prefs.getString("pad_layout", "");
@@ -236,10 +238,23 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         padTplBtn.setCompoundDrawablePadding(dp(4));
         editBtn = modeBtn("layout", v -> togglePadEdit());
         editBtn.setBackground(strokedPill(0x33FFFFFF, 0x55FFFFFF, 16));
+        layarBtn = modeBtn(
+                viewRegion == 0 ? "layar" : VIEW_NAMES[viewRegion],
+                this::showViewMenu);
+        layarBtn.setBackground(strokedPill(0x33FFFFFF, 0x55FFFFFF, 16));
+        layarBtn.setCompoundDrawablesWithIntrinsicBounds(
+                0, 0, R.drawable.ic_chevron_down, 0);
+        layarBtn.setCompoundDrawablePadding(dp(4));
+        // Pivots need real view size — reapply on every layout pass
+        // (first frame, rotation, IME resize).
+        surfaceView.addOnLayoutChangeListener(
+                (v, l, t, r, b, ol, ot, orr, ob) -> applyViewRegion());
+        applyViewRegion();
         modeBar.addView(modePadBtn);
         modeBar.addView(modeMouseBtn);
         modeBar.addView(padTplBtn);
         modeBar.addView(editBtn);
+        modeBar.addView(layarBtn);
         modeBar.addView(subModeBtn);
         modeBar.addView(kbdBtn);
         root.addView(modeBar);
@@ -684,6 +699,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         subModeBtn.setVisibility(mouse ? View.VISIBLE : View.GONE);
         padTplBtn.setVisibility(pad ? View.VISIBLE : View.GONE);
         editBtn.setVisibility(pad ? View.VISIBLE : View.GONE);
+        layarBtn.setVisibility((pad || mouse) ? View.VISIBLE : View.GONE);
         kbdBtn.setVisibility(mouse ? View.VISIBLE : View.GONE);
         if (!pad && padEditing) togglePadEdit();
         modePadBtn.setColorFilter(pad ? 0xFF4ADE80 : 0xFF8B98A8);
@@ -746,6 +762,63 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
             padTplBtn.setText(padTplName());
             prefs.edit().putInt("pad_tpl", padTpl).apply();
             savePadLayout();
+            return true;
+        });
+        menu.show();
+    }
+
+    // ---- split-screen view zoom ---------------------------------------
+    //
+    // Pick which part of the shared host screen fills the phone —
+    // halves for 2-player split-screen, quadrants for 4-player.
+    // The SurfaceView is compositor-scaled around the region's anchor
+    // corner; ABS touches are remapped into the same rect.
+
+    // [scaleX, scaleY, regL, regT, regR, regB]
+    private static final float[][] VIEW_REGIONS = {
+            {1, 1, 0, 0, 1, 1},             // penuh
+            {1, 2, 0, 0, 1, 0.5f},          // atas
+            {1, 2, 0, 0.5f, 1, 1},          // bawah
+            {2, 1, 0, 0, 0.5f, 1},          // kiri
+            {2, 1, 0.5f, 0, 1, 1},          // kanan
+            {2, 2, 0, 0, 0.5f, 0.5f},       // kiri atas
+            {2, 2, 0.5f, 0, 1, 0.5f},       // kanan atas
+            {2, 2, 0, 0.5f, 0.5f, 1},       // kiri bawah
+            {2, 2, 0.5f, 0.5f, 1, 1},       // kanan bawah
+    };
+    private static final String[] VIEW_NAMES = {
+            "penuh", "atas", "bawah", "kiri", "kanan",
+            "kiri atas", "kanan atas", "kiri bawah", "kanan bawah"};
+
+    private void applyViewRegion() {
+        float[] r = VIEW_REGIONS[viewRegion];
+        surfaceView.post(() -> {
+            // Anchor the scale at the region's edge so it fills screen.
+            surfaceView.setPivotX(r[2] * surfaceView.getWidth());
+            surfaceView.setPivotY(r[3] * surfaceView.getHeight());
+            surfaceView.setScaleX(r[0]);
+            surfaceView.setScaleY(r[1]);
+        });
+        touchPad.setRegion(r[2], r[3], r[4], r[5]);
+    }
+
+    private void showViewMenu(View anchor) {
+        android.view.ContextThemeWrapper dark =
+                new android.view.ContextThemeWrapper(
+                        this, android.R.style.Theme_Material);
+        android.widget.PopupMenu menu =
+                new android.widget.PopupMenu(dark, anchor);
+        for (int i = 0; i < VIEW_NAMES.length; i++) {
+            menu.getMenu().add(0, i, i, VIEW_NAMES[i])
+                    .setChecked(i == viewRegion);
+        }
+        menu.getMenu().setGroupCheckable(0, true, true);
+        menu.setOnMenuItemClickListener(item -> {
+            viewRegion = item.getItemId();
+            layarBtn.setText(viewRegion == 0
+                    ? "layar" : VIEW_NAMES[viewRegion]);
+            applyViewRegion();
+            prefs.edit().putInt("view_region", viewRegion).apply();
             return true;
         });
         menu.show();

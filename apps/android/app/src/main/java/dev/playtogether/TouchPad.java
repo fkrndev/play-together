@@ -38,6 +38,10 @@ public class TouchPad extends View {
     private Listener listener;
     private int mode = MODE_REL;
 
+    // Visible sub-region of the host screen (normalized) — the video
+    // view is zoomed to it, so ABS touches must be remapped into it.
+    private float regL, regT, regR = 1f, regB = 1f;
+
     // Finger bookkeeping.
     private float downX, downY, lastX, lastY;
     private long downT;
@@ -56,9 +60,17 @@ public class TouchPad extends View {
     public void setMode(int m) { mode = m; }
     public int getMode() { return mode; }
 
+    /** Which part of the host screen is zoomed on-screen; ABS
+     * coordinates are mapped through it so taps stay accurate. */
+    public void setRegion(float l, float t, float r, float b) {
+        regL = l; regT = t; regR = r; regB = b;
+    }
+
     private void norm(float x, float y, float[] out) {
-        out[0] = x * 65535f / Math.max(1, getWidth());
-        out[1] = y * 65535f / Math.max(1, getHeight());
+        float nx = x / Math.max(1, getWidth());
+        float ny = y / Math.max(1, getHeight());
+        out[0] = (regL + nx * (regR - regL)) * 65535f;
+        out[1] = (regT + ny * (regB - regT)) * 65535f;
     }
 
     @Override
