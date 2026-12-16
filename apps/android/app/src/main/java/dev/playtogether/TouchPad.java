@@ -5,28 +5,31 @@ import android.view.MotionEvent;
 import android.view.View;
 
 /**
- * Winlator-style mouse surface with two pointer modes:
+ * Mouse surface with two pointer modes:
  *
- *   REL (touchpad)  — finger deltas move the cursor, trackpad-style.
- *                     tap = left click, two-finger tap = right click,
- *                     two close fingers = scroll, two far fingers = drag.
- *   ABS (direct)    — the cursor jumps to the touch point; holding
- *                     touches = left button held, two-finger tap =
- *                     right click at that point.
+ *   TOUCH (hand)    — direct touch: finger down clicks where it lands;
+ *                     the OS cursor is not the model here. Two fingers
+ *                     sliding together = scroll (natural direction),
+ *                     two fingers spreading/pinching = zoom (Ctrl+wheel).
+ *   CURSOR (pointer)— trackpad-style: finger deltas move a cursor that
+ *                     the caller draws on screen. tap = left click,
+ *                     two-finger tap = right click, two close fingers
+ *                     = scroll, two far fingers = drag.
  *
  * The caller wires the listener into PtNative; event math lives here.
  */
 public class TouchPad extends View {
 
     public interface Listener {
-        void moveRel(int dx, int dy);          // pixel deltas (REL mode)
-        void moveAbs(float nx, float ny);      // normalized 0..65535 (ABS)
+        void moveRel(int dx, int dy);          // pixel deltas (CURSOR)
+        void moveAbs(float nx, float ny);      // normalized 0..65535 (TOUCH)
         void button(int btn, boolean down);    // 0=LMB 1=RMB 2=MMB
         void scroll(int dx, int dy);           // wheel notches
+        void zoom(int notches);                // pinch zoom (Ctrl+wheel)
     }
 
-    /** REL = relative/touchpad, ABS = absolute/direct-touch. */
-    public static final int MODE_REL = 0, MODE_ABS = 1;
+    /** TOUCH = direct-touch click, CURSOR = trackpad with visible cursor. */
+    public static final int MODE_TOUCH = 0, MODE_CURSOR = 1;
 
     private static final long TAP_MS = 200;
     private static final float TAP_TRAVEL = 14f;      // px
@@ -34,27 +37,37 @@ public class TouchPad extends View {
     private static final float ACCEL = 1.5f;
     private static final float DRAG_SEPARATION = 350f; // px — far 2-finger = drag
     private static final int SCROLL_STEP = 40;         // px per wheel notch
+    private static final int ZOOM_STEP = 60;           // px of pinch per zoom notch
 
     private Listener listener;
-    private int mode = MODE_REL;
+    private int mode = MODE_CURSOR;
 
     // Finger bookkeeping.
     private float downX, downY, lastX, lastY;
     private long downT;
     private boolean moved;                  // exceeded tap travel
-    private boolean dragging;               // far-two-finger drag in REL
-    private int scrollAcc;
-    private float sepX, sepY;               // second-finger last pos
-    private int primaryId = -1, secondId = -1;
-    private boolean absHolding;             // ABS: finger down => LMB held
-    private long twoFingerDownT;            // ABS 2-finger tap detection
+    private boolean dragging;               // far-two-finger drag in CURSOR
+    private int scrollAcc, zoomAcc;
+    private float prevSep;                  // two-finger separation last move
     private float sepDownX, sepDownY;
+    private int primaryId = -1, secondId = -1;
+    private boolean absHolding;             // TOUCH: finger down => LMB held
+    private long twoFingerDownT;            // 2-finger tap detection
 
     public TouchPad(Context ctx) { super(ctx); }
 
     public void setListener(Listener l) { listener = l; }
-    public void setMode(int m) { mode = m; }
+    public void setMode(int m) {
+        if (mode == m) return;
+        mode = m;
+        releaseHeld();
+    }
     public int getMode() { return mode; }
+
+    private void releaseHeld() {
+        if (dragging) { listener.button(0, false); dragging = false; }
+        if (absHolding) { listener.button(0, false); absHolding = false; }
+    }
 
     private void norm(float x, float y, float[] out) {
         out[0] = x * 65535f / Math.max(1, getWidth());
@@ -72,8 +85,9 @@ public class TouchPad extends View {
                 primaryId = pid; secondId = -1;
                 downX = lastX = x; downY = lastY = y;
                 downT = ev.getEventTime();
-                moved = false; dragging = false; scrollAcc = 0;
-                if (mode == MODE_ABS) {
+                moved = false; dragging = false;
+                scrollAcc = 0; zoomAcc = 0;
+                if (mode == MODE_TOUCH) {
                     float[] n = new float[2];
                     norm(x, y, n);
                     listener.moveAbs(n[0], n[1]);
@@ -85,9 +99,11 @@ public class TouchPad extends View {
             case MotionEvent.ACTION_POINTER_DOWN: {
                 if (ev.getPointerCount() == 2 && pid != primaryId) {
                     secondId = pid;
-                    sepX = sepDownX = x; sepY = sepDownY = y;
+                    sepDownX = x; sepDownY = y;
+                    prevSep = (float) Math.hypot(x - downX, y - downY);
                     twoFingerDownT = ev.getEventTime();
-                    if (mode == MODE_ABS && absHolding) {
+                    scrollAcc = 0; zoomAcc = 0;
+                    if (absHolding) {
                         // Release LMB before evaluating the gesture.
                         listener.button(0, false);
                         absHolding = false;
@@ -112,9 +128,9 @@ public class TouchPad extends View {
                     if (si >= 0) {
                         float sx = ev.getX(si), sy = ev.getY(si);
                         float sep = (float) Math.hypot(sx - px, sy - py);
-                        float sepDown = (float) Math.hypot(sepDownX - downX,
-                                sepDownY - downY);
-                        if (mode == MODE_REL) {
+                        if (mode == MODE_CURSOR) {
+                            float sepDown = (float) Math.hypot(
+                                    sepDownX - downX, sepDownY - downY);
                             if (sep >= DRAG_SEPARATION) {
                                 // Far fingers: hold LMB and move = drag.
                                 if (!dragging) {
@@ -123,27 +139,31 @@ public class TouchPad extends View {
                                 }
                                 relMove(ddx, ddy);
                             } else if (sepDown < DRAG_SEPARATION) {
-                                // Close fingers: vertical delta = scroll.
-                                // Natural/Winlator direction — content
-                                // follows the fingers: drag down shows
-                                // what is above (wheel up).
                                 scrollAcc += (int) ddy;
-                                while (scrollAcc >= SCROLL_STEP) {
-                                    scrollAcc -= SCROLL_STEP;
-                                    listener.scroll(0, 1);
-                                }
-                                while (scrollAcc <= -SCROLL_STEP) {
-                                    scrollAcc += SCROLL_STEP;
-                                    listener.scroll(0, -1);
-                                }
+                                emitScroll();
+                            }
+                        } else {
+                            // TOUCH: shared vertical motion = scroll
+                            // (natural — content follows the fingers),
+                            // separation change = pinch zoom.
+                            scrollAcc += (int) ddy;
+                            emitScroll();
+                            zoomAcc += (int) (sep - prevSep);
+                            while (zoomAcc >= ZOOM_STEP) {
+                                zoomAcc -= ZOOM_STEP;
+                                listener.zoom(1);
+                            }
+                            while (zoomAcc <= -ZOOM_STEP) {
+                                zoomAcc += ZOOM_STEP;
+                                listener.zoom(-1);
                             }
                         }
-                        sepX = sx; sepY = sy;
+                        prevSep = sep;
                     }
                     return true;
                 }
 
-                if (mode == MODE_REL) {
+                if (mode == MODE_CURSOR) {
                     relMove(ddx, ddy);
                 } else {
                     float[] n = new float[2];
@@ -154,12 +174,13 @@ public class TouchPad extends View {
             }
             case MotionEvent.ACTION_POINTER_UP: {
                 if (pid == secondId) {
-                    if (mode == MODE_ABS &&
-                            ev.getEventTime() - twoFingerDownT < TAP_MS && !moved) {
+                    if (ev.getEventTime() - twoFingerDownT < TAP_MS && !moved) {
                         // Two-finger tap = right click at the primary finger.
-                        float[] n = new float[2];
-                        norm(lastX, lastY, n);
-                        listener.moveAbs(n[0], n[1]);
+                        if (mode == MODE_TOUCH) {
+                            float[] n = new float[2];
+                            norm(lastX, lastY, n);
+                            listener.moveAbs(n[0], n[1]);
+                        }
                         listener.button(1, true);
                         listener.button(1, false);
                     }
@@ -170,21 +191,19 @@ public class TouchPad extends View {
                     int ni = ev.findPointerIndex(primaryId);
                     if (ni >= 0) {
                         lastX = ev.getX(ni); lastY = ev.getY(ni);
+                        downX = lastX; downY = lastY;
+                        downT = ev.getEventTime();
                     }
                 }
                 return true;
             }
             case MotionEvent.ACTION_UP:
             case MotionEvent.ACTION_CANCEL: {
-                if (dragging) listener.button(0, false);
-                if (absHolding) {
-                    listener.button(0, false);
-                    absHolding = false;
-                }
+                releaseHeld();
                 if (!moved && ev.getEventTime() - downT < TAP_MS
                         && secondId < 0 && pid == primaryId) {
-                    // Single tap = left click (REL; ABS held already).
-                    if (mode == MODE_REL) {
+                    // Single tap = left click (CURSOR; TOUCH held already).
+                    if (mode == MODE_CURSOR) {
                         listener.button(0, true);
                         listener.button(0, false);
                     }
@@ -194,6 +213,18 @@ public class TouchPad extends View {
             }
         }
         return true;
+    }
+
+    /** Natural scroll direction — content follows the fingers. */
+    private void emitScroll() {
+        while (scrollAcc >= SCROLL_STEP) {
+            scrollAcc -= SCROLL_STEP;
+            listener.scroll(0, 1);
+        }
+        while (scrollAcc <= -SCROLL_STEP) {
+            scrollAcc += SCROLL_STEP;
+            listener.scroll(0, -1);
+        }
     }
 
     /** Trackpad delta with Winlator-style acceleration curve. */

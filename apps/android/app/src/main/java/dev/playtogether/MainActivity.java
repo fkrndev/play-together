@@ -72,8 +72,13 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     private int controlMode = -1;
     private FrameLayout root;
     private TouchPad touchPad;
-    private TextView kbdFab;
+    private TextView kbdFab, rmbBtn;
+    private android.widget.ImageView touchBtn, cursorBtn, cursorView;
+    private LinearLayout fabBar;
     private boolean imeUp;
+    private float cursorX = -1, cursorY = -1;
+    private static final int MOUSE_TOUCH = 0, MOUSE_CURSOR = 1;
+    private int mouseMode = MOUSE_CURSOR;
     private Button remapBtn, gearBtn;
     private View menuSheet;             // open modal menu, if any
     private String editorSnapshot = "";
@@ -145,6 +150,12 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         touchPad.setListener(new TouchPad.Listener() {
             @Override public void moveRel(int dx, int dy) {
                 if (session != 0) PtNative.nativeMouseRel(session, dx, dy);
+                if (cursorView.getVisibility() == View.VISIBLE) {
+                    cursorX = Math.max(0, Math.min(root.getWidth(), cursorX + dx));
+                    cursorY = Math.max(0, Math.min(root.getHeight(), cursorY + dy));
+                    cursorView.setTranslationX(cursorX);
+                    cursorView.setTranslationY(cursorY);
+                }
             }
             @Override public void moveAbs(float nx, float ny) {
                 if (session != 0)
@@ -155,6 +166,13 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
             }
             @Override public void scroll(int dx, int dy) {
                 if (session != 0) sendWheel(dy);
+            }
+            @Override public void zoom(int notches) {
+                if (session == 0) return;
+                // Pinch = Ctrl+wheel, the standard desktop zoom.
+                PtNative.nativeKey(session, 0x1D, true);
+                sendWheel(notches);
+                PtNative.nativeKey(session, 0x1D, false);
             }
         });
         root.addView(touchPad, new FrameLayout.LayoutParams(
@@ -175,6 +193,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         prefs = getSharedPreferences("pt", MODE_PRIVATE);
         padTpl = prefs.getInt("pad_tpl", PadOverlay.TPL_PS);
         controlMode = prefs.getInt("ctl_mode", -1);
+        mouseMode = prefs.getInt("mouse_mode", MOUSE_CURSOR);
         padOverlay.setTemplate(padTpl);
         String savedLayout = prefs.getString("pad_layout", "");
         if (!savedLayout.isEmpty()) padOverlay.restore(savedLayout);
@@ -227,8 +246,14 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
             kbdVisible = imeUp;
         });
 
-        // Floating keyboard trigger — always on screen during a
-        // session so a dismissed IME is one tap away.
+        // Bottom-center floating cluster: [⌨ keyboard][✋ touch][➤ cursor]
+        // — keyboard re-opens a dismissed IME, the other two switch the
+        // mouse surface between direct-touch and trackpad modes.
+        fabBar = new LinearLayout(this);
+        fabBar.setOrientation(LinearLayout.HORIZONTAL);
+        fabBar.setGravity(android.view.Gravity.CENTER);
+        fabBar.setVisibility(View.GONE);
+
         kbdFab = new TextView(this);
         kbdFab.setText("⌨");
         kbdFab.setTextSize(20);
@@ -236,14 +261,54 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         kbdFab.setGravity(android.view.Gravity.CENTER);
         kbdFab.setBackground(strokedPill(0xB0101824, 0x55384656, 26));
         kbdFab.setAlpha(0.75f);
-        kbdFab.setVisibility(View.GONE);
         kbdFab.setOnClickListener(v -> toggleKeyboard());
-        FrameLayout.LayoutParams kfLp = new FrameLayout.LayoutParams(
-                dp(46), dp(46),
+        fabBar.addView(kbdFab, fabLp());
+
+        touchBtn = modeFab(R.drawable.ic_touch,
+                () -> setMouseMode(MOUSE_TOUCH));
+        cursorBtn = modeFab(R.drawable.ic_cursor,
+                () -> setMouseMode(MOUSE_CURSOR));
+        fabBar.addView(touchBtn, fabLp());
+        fabBar.addView(cursorBtn, fabLp());
+
+        FrameLayout.LayoutParams fbLp = new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
                 android.view.Gravity.BOTTOM
                         | android.view.Gravity.CENTER_HORIZONTAL);
-        kfLp.setMargins(0, 0, 0, dp(14));
-        root.addView(kbdFab, kfLp);
+        fbLp.setMargins(0, 0, 0, dp(14));
+        root.addView(fabBar, fbLp);
+
+        // Right-click trigger for trackpad mode — taps are left click,
+        // so a dedicated button covers the RMB gesture.
+        rmbBtn = new TextView(this);
+        rmbBtn.setText("R");
+        rmbBtn.setTextSize(16);
+        rmbBtn.setTextColor(0xFFC9D4E0);
+        rmbBtn.setGravity(android.view.Gravity.CENTER);
+        rmbBtn.setBackground(strokedPill(0xB0101824, 0x55384656, 26));
+        rmbBtn.setAlpha(0.75f);
+        rmbBtn.setVisibility(View.GONE);
+        rmbBtn.setOnClickListener(v -> {
+            if (session != 0) {
+                PtNative.nativeMouseButton(session, 1, true);
+                PtNative.nativeMouseButton(session, 1, false);
+            }
+        });
+        FrameLayout.LayoutParams rmbLp = new FrameLayout.LayoutParams(
+                dp(46), dp(46),
+                android.view.Gravity.BOTTOM | android.view.Gravity.RIGHT);
+        rmbLp.setMargins(0, 0, dp(12), dp(14));
+        root.addView(rmbBtn, rmbLp);
+
+        // Client-drawn cursor — the captured video has no pointer, so
+        // trackpad mode tracks and shows its own.
+        cursorView = new android.widget.ImageView(this);
+        cursorView.setImageResource(R.drawable.ic_cursor);
+        cursorView.setColorFilter(0xFFFFFFFF);
+        cursorView.setVisibility(View.GONE);
+        root.addView(cursorView, new FrameLayout.LayoutParams(
+                dp(22), dp(22)));
 
         // Pad layout editor bar — bottom-center while editing.
         editBar = new LinearLayout(this);
@@ -777,11 +842,12 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         if (session == 0) {
             padOverlay.setVisibility(View.GONE);
             touchPad.setVisibility(View.GONE);
-            kbdFab.setVisibility(View.GONE);
+            fabBar.setVisibility(View.GONE);
+            rmbBtn.setVisibility(View.GONE);
+            cursorView.setVisibility(View.GONE);
             hideKeyboard();
             return;
         }
-        kbdFab.setVisibility(View.VISIBLE);
         // Pick a legal mode if none / current one got revoked.
         if (controlMode == MODE_CONSOLE && !hasPad) controlMode = -1;
         if (controlMode == MODE_PC && !hasPc) controlMode = -1;
@@ -789,12 +855,40 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
             controlMode = hasPad ? MODE_CONSOLE
                     : hasPc ? MODE_PC : -1;
         }
-        padOverlay.setVisibility(
-                controlMode == MODE_CONSOLE ? View.VISIBLE : View.GONE);
-        touchPad.setVisibility(
-                controlMode == MODE_PC && hasMouse
-                        ? View.VISIBLE : View.GONE);
-        if (!(controlMode == MODE_PC && hasKbd)) hideKeyboard();
+        boolean pc = controlMode == MODE_PC;
+        padOverlay.setVisibility(pc ? View.GONE : View.VISIBLE);
+        touchPad.setVisibility(pc && hasMouse
+                ? View.VISIBLE : View.GONE);
+
+        // Floating cluster: keyboard chip needs the kbd grant, the
+        // two mouse-mode chips need the mouse grant.
+        fabBar.setVisibility(pc ? View.VISIBLE : View.GONE);
+        kbdFab.setVisibility(hasKbd ? View.VISIBLE : View.GONE);
+        touchBtn.setVisibility(hasMouse ? View.VISIBLE : View.GONE);
+        cursorBtn.setVisibility(hasMouse ? View.VISIBLE : View.GONE);
+        touchBtn.setAlpha(mouseMode == MOUSE_TOUCH ? 1f : 0.45f);
+        cursorBtn.setAlpha(mouseMode == MOUSE_CURSOR ? 1f : 0.45f);
+        touchPad.setMode(mouseMode == MOUSE_TOUCH
+                ? TouchPad.MODE_TOUCH : TouchPad.MODE_CURSOR);
+
+        // Trackpad mode: own cursor + a right-click chip. Direct
+        // touch needs neither — taps already click where they land.
+        boolean cursorMode = pc && hasMouse && mouseMode == MOUSE_CURSOR;
+        rmbBtn.setVisibility(cursorMode ? View.VISIBLE : View.GONE);
+        if (cursorMode) {
+            if (cursorX < 0) {
+                cursorX = root.getWidth() / 2f;
+                cursorY = root.getHeight() / 2f;
+                cursorView.setTranslationX(cursorX);
+                cursorView.setTranslationY(cursorY);
+            }
+            cursorView.setVisibility(View.VISIBLE);
+        } else {
+            cursorView.setVisibility(View.GONE);
+            cursorX = -1;
+        }
+
+        if (!(pc && hasKbd)) hideKeyboard();
     }
 
     private void setMode(int mode) {
@@ -1003,6 +1097,32 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                     }));
         }
         showMenuSheet("Ubah aksi tombol", rows);
+    }
+
+    /** Round 46dp icon chip for the floating bar. */
+    private android.widget.ImageView modeFab(int icon, Runnable onTap) {
+        android.widget.ImageView b = new android.widget.ImageView(this);
+        b.setImageResource(icon);
+        b.setColorFilter(0xFFC9D4E0);
+        b.setScaleType(android.widget.ImageView.ScaleType.CENTER);
+        b.setPadding(dp(11), dp(11), dp(11), dp(11));
+        b.setBackground(strokedPill(0xB0101824, 0x55384656, 26));
+        b.setAlpha(0.75f);
+        b.setOnClickListener(v -> onTap.run());
+        return b;
+    }
+
+    private LinearLayout.LayoutParams fabLp() {
+        LinearLayout.LayoutParams lp =
+                new LinearLayout.LayoutParams(dp(46), dp(46));
+        lp.setMargins(dp(5), 0, dp(5), 0);
+        return lp;
+    }
+
+    private void setMouseMode(int m) {
+        mouseMode = m;
+        prefs.edit().putInt("mouse_mode", m).apply();
+        applyControls();
     }
 
     private void toggleKeyboard() {
