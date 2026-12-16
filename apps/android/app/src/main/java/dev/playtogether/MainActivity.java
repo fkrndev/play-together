@@ -46,6 +46,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     private Button connectBtn;
     private FrameLayout.LayoutParams statsLp;
     private TextView statsView, statusView;
+    private int stallTicks;
     private TextView errView;
     private PadOverlay padOverlay;
     private android.content.SharedPreferences prefs;
@@ -762,6 +763,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         homeScroll.setVisibility(View.VISIBLE);
         waveView.setVisibility(View.VISIBLE);
         statsView.setText("");
+        stallTicks = 0;
         statusView.setVisibility(View.GONE);
         connectBtn.setEnabled(true);
         connectBtn.setText("CONNECT");
@@ -1027,12 +1029,28 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                 // Pre-first-frame stage text so the black screen explains
                 // itself; aus>0 means at least one frame has been drawn.
                 long aus = statNum(raw, "aus"), shards = statNum(raw, "shards");
+                int fps;
+                try {
+                    fps = Integer.parseInt(p[0]);
+                } catch (NumberFormatException e) {
+                    fps = -1;
+                }
                 if (aus <= 0) {
+                    stallTicks = 0;
                     statusView.setText(shards <= 0
                             ? "menghubungkan ke host…"
                             : "menunggu keyframe dari host…");
                     statusView.setVisibility(View.VISIBLE);
+                } else if (fps <= 0) {
+                    // Mid-session stall — could also be a genuinely
+                    // static host screen, so wait a few ticks before
+                    // calling it a freeze.
+                    if (++stallTicks >= 3) {
+                        statusView.setText("memulihkan stream…");
+                        statusView.setVisibility(View.VISIBLE);
+                    }
                 } else {
+                    stallTicks = 0;
                     statusView.setVisibility(View.GONE);
                 }
                 int g = PtNative.nativeGrants(session);
