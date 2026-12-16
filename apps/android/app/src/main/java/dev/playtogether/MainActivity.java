@@ -66,9 +66,10 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
 
     // ---- control modes -----------------------------------------------
     // The host grants input channels via InputGrants (bit0 = mouse+kbd,
-    // bit1 = gamepad). When both are granted the user switches between
-    // them; when only one is, that mode is forced.
-    private static final int MODE_PAD = 0, MODE_MOUSE = 1;
+    // bit1 = gamepad). Both overlays are independent toggles — the pad
+    // can be on while the touch layer drives the mouse, Winlator-style.
+    private boolean padOn = true;
+    private boolean touchAbs = false;
     private FrameLayout root;
     private TouchPad touchPad;
     private TextView kbdFab;
@@ -79,8 +80,6 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     private TextView tplValue;
     private LinearLayout editBar, settingsPanel;
     private volatile int grants = 0x3;
-    private int controlMode = -1;      // picked once grants arrive
-    private int mouseMode = TouchPad.MODE_REL;
     private int padTpl = PadOverlay.TPL_PS;
     private boolean kbdVisible = false;
     private boolean editorOpen = false;
@@ -141,13 +140,6 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT));
 
-        padOverlay = new PadOverlay(this);
-        padOverlay.setListener(this::onPadOverlay);
-        padOverlay.setVisibility(View.GONE);
-        root.addView(padOverlay, new FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.MATCH_PARENT));
-
         touchPad = new TouchPad(this);
         touchPad.setVisibility(View.GONE);
         touchPad.setListener(new TouchPad.Listener() {
@@ -169,8 +161,21 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT));
 
+        // Pad overlay sits above the touch layer — touches on a
+        // control are gamepad input, touches in the gaps fall
+        // through to the mouse layer underneath (Winlator model:
+        // both are live at once, not either/or modes).
+        padOverlay = new PadOverlay(this);
+        padOverlay.setListener(this::onPadOverlay);
+        padOverlay.setVisibility(View.GONE);
+        root.addView(padOverlay, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT));
+
         prefs = getSharedPreferences("pt", MODE_PRIVATE);
         padTpl = prefs.getInt("pad_tpl", PadOverlay.TPL_PS);
+        padOn = prefs.getBoolean("pad_on", true);
+        touchAbs = prefs.getBoolean("touch_abs", false);
         padOverlay.setTemplate(padTpl);
         String savedLayout = prefs.getString("pad_layout", "");
         if (!savedLayout.isEmpty()) padOverlay.restore(savedLayout);
@@ -764,7 +769,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         return b;
     }
 
-    /** Apply the current grants + chosen mode to the overlay surfaces. */
+    /** Apply the current grants + toggles to the overlay surfaces. */
     private void applyControls() {
         boolean hasKbd = (grants & 1) != 0, hasPad = (grants & 2) != 0;
         if (session == 0) {
@@ -775,27 +780,12 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
             return;
         }
         kbdFab.setVisibility(View.VISIBLE);
-        // Pick a legal mode if none / current one got revoked.
-        if (controlMode == MODE_PAD && !hasPad) controlMode = -1;
-        if (controlMode == MODE_MOUSE && !hasKbd) controlMode = -1;
-        if (controlMode < 0) {
-            controlMode = hasPad ? MODE_PAD : hasKbd ? MODE_MOUSE : -1;
-        }
-        boolean pad = controlMode == MODE_PAD && hasPad;
-        boolean mouse = controlMode == MODE_MOUSE && hasKbd;
-        padOverlay.setVisibility(pad ? View.VISIBLE : View.GONE);
-        touchPad.setVisibility(mouse ? View.VISIBLE : View.GONE);
-        if (!mouse) hideKeyboard();
-    }
-
-    private void setMode(int mode) {
-        controlMode = mode;
-        applyControls();
-    }
-
-    private void setMouseMode(int m) {
-        mouseMode = m;
-        touchPad.setMode(m);
+        touchPad.setMode(touchAbs ? TouchPad.MODE_ABS
+                : TouchPad.MODE_REL);
+        touchPad.setVisibility(hasKbd ? View.VISIBLE : View.GONE);
+        padOverlay.setVisibility(padOn && hasPad
+                ? View.VISIBLE : View.GONE);
+        if (!hasKbd) hideKeyboard();
     }
 
     private String padTplName() {
@@ -886,19 +876,23 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     /** Back during a session — pause menu instead of an instant exit. */
     private void showPauseMenu() {
         boolean hasKbd = (grants & 1) != 0, hasPad = (grants & 2) != 0;
-        boolean mouse = controlMode == MODE_MOUSE;
         java.util.List<MenuRow> rows = new java.util.ArrayList<>();
-        if (hasPad) rows.add(new MenuRow("🎮  Mode gamepad",
-                controlMode == MODE_PAD, false, () -> setMode(MODE_PAD)));
-        if (hasKbd) rows.add(new MenuRow("🖱  Mode touch",
-                mouse, false, () -> setMode(MODE_MOUSE)));
-        if (hasKbd && mouse) {
+        // Independent toggles, Winlator-style — the pad overlay and
+        // the touch layer are not exclusive modes.
+        if (hasPad) rows.add(new MenuRow("🎮  Gamepad",
+                padOn, false, () -> {
+            padOn = !padOn;
+            prefs.edit().putBoolean("pad_on", padOn).apply();
+            applyControls();
+        }));
+        if (hasKbd) {
             rows.add(new MenuRow("Sentuh langsung",
-                    mouseMode == TouchPad.MODE_ABS, false,
-                    () -> setMouseMode(TouchPad.MODE_ABS)));
-            rows.add(new MenuRow("Touchpad",
-                    mouseMode == TouchPad.MODE_REL, false,
-                    () -> setMouseMode(TouchPad.MODE_REL)));
+                    touchAbs, false, () -> {
+                touchAbs = !touchAbs;
+                prefs.edit().putBoolean("touch_abs", touchAbs)
+                        .apply();
+                applyControls();
+            }));
             rows.add(new MenuRow("Keyboard", kbdVisible, false,
                     this::toggleKeyboard));
         }
@@ -1074,7 +1068,6 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         ovrButtons = phyButtons = 0;
         ovrLt = ovrRt = ovrLx = ovrLy = ovrRx = ovrRy = 0;
         phyLt = phyRt = phyLx = phyLy = phyRx = phyRy = 0;
-        controlMode = -1;
         grants = 0x3;
         lastClip = "";
         dismissMenu();
