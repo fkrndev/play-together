@@ -155,13 +155,6 @@ public class TouchPad extends View {
                     if (si >= 0) {
                         float sx = ev.getX(si), sy = ev.getY(si);
                         float sep = (float) Math.hypot(sx - px, sy - py);
-                        // Separation change = client-side view zoom in
-                        // both modes — it never reaches the host.
-                        float factor = prevSep > 1 ? sep / prevSep : 1f;
-                        if (Math.abs(factor - 1f) > 0.02f) {
-                            listener.pinch(factor,
-                                    (px + sx) / 2f, (py + sy) / 2f);
-                        }
                         if (mode == MODE_CURSOR) {
                             float sepDown = (float) Math.hypot(
                                     sepDownX - downX, sepDownY - downY);
@@ -181,8 +174,15 @@ public class TouchPad extends View {
                                 }
                             }
                         } else {
-                            // TOUCH: zoomed in = pan the view; zoomed
-                            // out = scroll (natural direction).
+                            // TOUCH: separation change = client-side
+                            // view zoom (never sent to the host); once
+                            // zoomed the two-finger drag pans instead
+                            // of scrolling.
+                            float factor = prevSep > 1 ? sep / prevSep : 1f;
+                            if (Math.abs(factor - 1f) > 0.02f) {
+                                listener.pinch(factor,
+                                        (px + sx) / 2f, (py + sy) / 2f);
+                            }
                             if (vScale > 1.01f) {
                                 listener.pan(ddx, ddy);
                             } else {

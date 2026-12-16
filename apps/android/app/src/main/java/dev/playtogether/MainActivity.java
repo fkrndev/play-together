@@ -875,6 +875,12 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                     : hasPc ? MODE_PC : -1;
         }
         boolean pc = controlMode == MODE_PC;
+        if (!pc && viewScale != 1f) {
+            // Zoom lives only in touch mode — console mode shows the
+            // full picture again.
+            viewScale = 1f; viewTx = viewTy = 0;
+            applyViewTransform();
+        }
         padOverlay.setVisibility(pc ? View.GONE : View.VISIBLE);
         touchPad.setVisibility(pc && hasMouse
                 ? View.VISIBLE : View.GONE);
@@ -1184,6 +1190,12 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     private void setMouseMode(int m) {
         mouseMode = m;
         prefs.edit().putInt("mouse_mode", m).apply();
+        // View zoom is a touch-mode feature — leaving it resets the
+        // picture back to full view.
+        if (m != MOUSE_TOUCH && viewScale != 1f) {
+            viewScale = 1f; viewTx = viewTy = 0;
+            applyViewTransform();
+        }
         applyControls();
     }
 
