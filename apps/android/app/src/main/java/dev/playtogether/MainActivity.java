@@ -65,11 +65,11 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     private final Handler handler = new Handler(Looper.getMainLooper());
 
     // ---- control modes -----------------------------------------------
-    // The host grants input channels via InputGrants (bit0 = mouse+kbd,
-    // bit1 = gamepad). Both overlays are independent toggles — the pad
-    // can be on while the touch layer drives the mouse, Winlator-style.
-    private boolean padOn = true;
-    private boolean touchAbs = false;
+    // InputGrants bitmask: bit0 = mouse, bit1 = keyboard, bit2 = pad.
+    // Two exclusive modes — CONSOLE shows the pad overlay, PC runs
+    // the mouse+keyboard touch layer; they are never both active.
+    private static final int MODE_CONSOLE = 0, MODE_PC = 1;
+    private int controlMode = -1;
     private FrameLayout root;
     private TouchPad touchPad;
     private TextView kbdFab;
@@ -79,7 +79,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     private String editorSnapshot = "";
     private TextView tplValue;
     private LinearLayout editBar, settingsPanel;
-    private volatile int grants = 0x3;
+    private volatile int grants = 0x7;
     private int padTpl = PadOverlay.TPL_PS;
     private boolean kbdVisible = false;
     private boolean editorOpen = false;
@@ -174,8 +174,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
 
         prefs = getSharedPreferences("pt", MODE_PRIVATE);
         padTpl = prefs.getInt("pad_tpl", PadOverlay.TPL_PS);
-        padOn = prefs.getBoolean("pad_on", true);
-        touchAbs = prefs.getBoolean("touch_abs", false);
+        controlMode = prefs.getInt("ctl_mode", -1);
         padOverlay.setTemplate(padTpl);
         String savedLayout = prefs.getString("pad_layout", "");
         if (!savedLayout.isEmpty()) padOverlay.restore(savedLayout);
@@ -769,9 +768,12 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         return b;
     }
 
-    /** Apply the current grants + toggles to the overlay surfaces. */
+    /** Apply the current grants + chosen mode to the overlay surfaces. */
     private void applyControls() {
-        boolean hasKbd = (grants & 1) != 0, hasPad = (grants & 2) != 0;
+        boolean hasMouse = (grants & 1) != 0,
+                hasKbd = (grants & 2) != 0,
+                hasPad = (grants & 4) != 0;
+        boolean hasPc = hasMouse || hasKbd;
         if (session == 0) {
             padOverlay.setVisibility(View.GONE);
             touchPad.setVisibility(View.GONE);
@@ -780,12 +782,25 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
             return;
         }
         kbdFab.setVisibility(View.VISIBLE);
-        touchPad.setMode(touchAbs ? TouchPad.MODE_ABS
-                : TouchPad.MODE_REL);
-        touchPad.setVisibility(hasKbd ? View.VISIBLE : View.GONE);
-        padOverlay.setVisibility(padOn && hasPad
-                ? View.VISIBLE : View.GONE);
-        if (!hasKbd) hideKeyboard();
+        // Pick a legal mode if none / current one got revoked.
+        if (controlMode == MODE_CONSOLE && !hasPad) controlMode = -1;
+        if (controlMode == MODE_PC && !hasPc) controlMode = -1;
+        if (controlMode < 0) {
+            controlMode = hasPad ? MODE_CONSOLE
+                    : hasPc ? MODE_PC : -1;
+        }
+        padOverlay.setVisibility(
+                controlMode == MODE_CONSOLE ? View.VISIBLE : View.GONE);
+        touchPad.setVisibility(
+                controlMode == MODE_PC && hasMouse
+                        ? View.VISIBLE : View.GONE);
+        if (!(controlMode == MODE_PC && hasKbd)) hideKeyboard();
+    }
+
+    private void setMode(int mode) {
+        controlMode = mode;
+        prefs.edit().putInt("ctl_mode", mode).apply();
+        applyControls();
     }
 
     private String padTplName() {
@@ -875,24 +890,21 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
 
     /** Back during a session — pause menu instead of an instant exit. */
     private void showPauseMenu() {
-        boolean hasKbd = (grants & 1) != 0, hasPad = (grants & 2) != 0;
+        boolean hasMouse = (grants & 1) != 0,
+                hasKbd = (grants & 2) != 0,
+                hasPad = (grants & 4) != 0;
         java.util.List<MenuRow> rows = new java.util.ArrayList<>();
-        // Independent toggles, Winlator-style — the pad overlay and
-        // the touch layer are not exclusive modes.
-        if (hasPad) rows.add(new MenuRow("🎮  Gamepad",
-                padOn, false, () -> {
-            padOn = !padOn;
-            prefs.edit().putBoolean("pad_on", padOn).apply();
-            applyControls();
-        }));
-        if (hasKbd) {
-            rows.add(new MenuRow("Sentuh langsung",
-                    touchAbs, false, () -> {
-                touchAbs = !touchAbs;
-                prefs.edit().putBoolean("touch_abs", touchAbs)
-                        .apply();
-                applyControls();
-            }));
+        if (hasPad) rows.add(new MenuRow("🎮  Mode console",
+                controlMode == MODE_CONSOLE, false,
+                () -> setMode(MODE_CONSOLE)));
+        if (hasMouse || hasKbd) {
+            String what = hasMouse && hasKbd ? "(Mouse + keyboard)"
+                    : hasMouse ? "(Mouse only)" : "(Keyboard only)";
+            rows.add(new MenuRow("🖥  Mode PC  " + what,
+                    controlMode == MODE_PC, false,
+                    () -> setMode(MODE_PC)));
+        }
+        if (controlMode == MODE_PC && hasKbd) {
             rows.add(new MenuRow("Keyboard", kbdVisible, false,
                     this::toggleKeyboard));
         }
@@ -1068,7 +1080,8 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         ovrButtons = phyButtons = 0;
         ovrLt = ovrRt = ovrLx = ovrLy = ovrRx = ovrRy = 0;
         phyLt = phyRt = phyLx = phyLy = phyRx = phyRy = 0;
-        grants = 0x3;
+        controlMode = -1;
+        grants = 0x7;
         lastClip = "";
         dismissMenu();
         handler.post(this::applyControls);

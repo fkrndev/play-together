@@ -49,6 +49,7 @@ impl HostState {
         pin: &str,
         name: &str,
         signaling: &str,
+        allow_mouse: bool,
         allow_kbd: bool,
         allow_pad: bool,
         mute_app: Option<&str>,
@@ -62,7 +63,7 @@ impl HostState {
             *guard = None;
         }
         let exe = host_exe()?;
-        tracing::info!(exe = %exe.display(), allow_kbd, allow_pad, "spawning host");
+        tracing::info!(exe = %exe.display(), allow_mouse, allow_kbd, allow_pad, "spawning host");
         // `--allow` defaults to both channels; pass it only when the
         // host unchecked a channel so args stay minimal.
         let mut argv = vec![
@@ -76,15 +77,23 @@ impl HostState {
             "--name".to_string(),
             name.to_string(),
         ];
-        if !(allow_kbd && allow_pad) {
-            let allow = match (allow_kbd, allow_pad) {
-                (true, false) => "kbd",
-                (false, true) => "pad",
-                (false, false) => "none",
-                (true, true) => unreachable!(),
-            };
+        if !(allow_mouse && allow_kbd && allow_pad) {
+            let mut chans = Vec::new();
+            if allow_mouse {
+                chans.push("mouse");
+            }
+            if allow_kbd {
+                chans.push("kbd");
+            }
+            if allow_pad {
+                chans.push("pad");
+            }
             argv.push("--allow".to_string());
-            argv.push(allow.to_string());
+            argv.push(if chans.is_empty() {
+                "none".to_string()
+            } else {
+                chans.join(",")
+            });
         }
         if let Some(app_name) = mute_app.filter(|s| !s.is_empty()) {
             argv.push("--exclude-audio".to_string());

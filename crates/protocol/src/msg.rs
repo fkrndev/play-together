@@ -121,11 +121,11 @@ pub enum Msg {
     /// (selective repeat — cheaper than an IDR for isolated loss).
     /// Indices into the frame's shard vector, data + parity alike.
     Nack { frame_seq: u32, shards: Vec<u16> },
-    /// host → client: which input channels this client may use. `kbd`
-    /// covers keyboard, mouse and text events; `pad` covers the virtual
-    /// gamepad. Sent after `AssignPlayer`; absent means everything is
-    /// allowed (older hosts never send it).
-    InputGrants { kbd: bool, pad: bool },
+    /// host → client: which input channels this client may use. `mouse`
+    /// covers motion/buttons/wheel; `kbd` covers keys and text;
+    /// `pad` covers the virtual gamepad. Sent after `AssignPlayer`;
+    /// absent means everything is allowed (older hosts never send it).
+    InputGrants { mouse: bool, kbd: bool, pad: bool },
     /// either side: shared clipboard text (UTF-8). Sent whenever the
     /// local clipboard changes; the receiver applies it and relays it
     /// to the other side's peers. Text only — no files or images.
@@ -217,8 +217,8 @@ impl Msg {
                     w.u16(*s);
                 }
             }
-            Self::InputGrants { kbd, pad } => {
-                w.u8(0x0f).bool(*kbd).bool(*pad);
+            Self::InputGrants { mouse, kbd, pad } => {
+                w.u8(0x0f).bool(*mouse).bool(*kbd).bool(*pad);
             }
             Self::Clipboard { text } => {
                 w.u8(0x10).str(text);
@@ -292,10 +292,25 @@ impl Msg {
                 }
                 Self::Nack { frame_seq, shards }
             }
-            0x0f => Self::InputGrants {
-                kbd: r.bool()?,
-                pad: r.bool()?,
-            },
+            0x0f => {
+                // Legacy form carried two flags - `kbd` covered the
+                // whole desktop channel (mouse + keyboard + text).
+                let a = r.bool()?;
+                let b = r.bool()?;
+                if r.remaining() > 0 {
+                    Self::InputGrants {
+                        mouse: a,
+                        kbd: b,
+                        pad: r.bool()?,
+                    }
+                } else {
+                    Self::InputGrants {
+                        mouse: a,
+                        kbd: a,
+                        pad: b,
+                    }
+                }
+            }
             0x10 => Self::Clipboard {
                 text: r.str()?.to_owned(),
             },
@@ -375,6 +390,7 @@ mod tests {
         });
         roundtrip(Msg::RequestIdr);
         roundtrip(Msg::InputGrants {
+            mouse: true,
             kbd: true,
             pad: false,
         });

@@ -113,7 +113,7 @@ impl Stats {
     fn new() -> Self {
         Self {
             codec: -1,
-            grants: 0x3,
+            grants: 0x7,
             ..Default::default()
         }
     }
@@ -306,9 +306,10 @@ pub extern "system" fn Java_dev_playtogether_PtNative_nativeConnect(
                                 refresh_milli_hz as f64 / 1000.0
                             ));
                         }
-                        Ok(Msg::InputGrants { kbd, pad }) => {
-                            stats.lock().unwrap().grants =
-                                (kbd as i64) | ((pad as i64) << 1);
+                        Ok(Msg::InputGrants { mouse, kbd, pad }) => {
+                            stats.lock().unwrap().grants = (mouse as i64)
+                                | ((kbd as i64) << 1)
+                                | ((pad as i64) << 2);
                         }
                         // Shared clipboard: park host text for the Java
                         // poller (take-once slot — latest wins).
@@ -655,8 +656,9 @@ pub extern "system" fn Java_dev_playtogether_PtNative_nativeCodec(
         .unwrap_or(-1)
 }
 
-/// `int grants(long h)` — `InputGrants` bitmask: bit0 = mouse+keyboard,
-/// bit1 = gamepad. Defaults to 0x3 until the host's message arrives.
+/// `int grants(long h)` — `InputGrants` bitmask: bit0 = mouse,
+/// bit1 = keyboard, bit2 = gamepad. Defaults to 0x7 until the
+/// host's message arrives.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_playtogether_PtNative_nativeGrants(
     _env: JNIEnv,
@@ -667,7 +669,7 @@ pub extern "system" fn Java_dev_playtogether_PtNative_nativeGrants(
         .lock()
         .ok()
         .and_then(|m| m.get(&h).map(|s| s.stats.lock().unwrap().grants as jint))
-        .unwrap_or(0x3)
+        .unwrap_or(0x7)
 }
 
 /// `boolean alive(long h)` — session exists and its connection hasn't

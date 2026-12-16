@@ -30,6 +30,7 @@
   let hostError = $state("");
   let hostStopping = false;
   // Channels the host lets guests use.
+  let allowMouse = $state(true);
   let allowKbd = $state(true);
   let allowPad = $state(true);
   let audioApps = $state([]);
@@ -183,6 +184,7 @@
       await invoke("host_start", {
         pin: hostPin,
         name: name || "pc",
+        allowMouse,
         allowKbd,
         allowPad,
         muteApp: muteApp || null,
@@ -420,9 +422,14 @@
         <div class="grants">
           <span>Teman boleh pakai:</span>
           <label class="check">
+            <input type="checkbox" bind:checked={allowMouse} />
+            <Monitor size={16} />
+            Mouse
+          </label>
+          <label class="check">
             <input type="checkbox" bind:checked={allowKbd} />
             <Keyboard size={16} />
-            Mouse + keyboard
+            Keyboard
           </label>
           <label class="check">
             <input type="checkbox" bind:checked={allowPad} />

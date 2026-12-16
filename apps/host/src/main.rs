@@ -95,10 +95,10 @@ struct Args {
     #[arg(long, requires = "stream")]
     vdd: bool,
 
-    /// Input channels clients may use: `kbd` (mouse, keyboard, text)
+    /// Input channels clients may use: `mouse`, `kbd` (keys + text),
     /// and/or `pad` (virtual gamepad). Comma-separated or repeated;
-    /// default allows both.
-    #[arg(long, value_delimiter = ',', default_value = "kbd,pad")]
+    /// `none` disables client input entirely. Default allows all.
+    #[arg(long, value_delimiter = ',', default_value = "mouse,kbd,pad")]
     allow: Vec<String>,
 
     /// Testing aid: drop this percent of video datagrams before send,
@@ -319,15 +319,23 @@ async fn main() -> Result<()> {
     }
 
     let allow = InputAllow {
+        mouse: args.allow.iter().any(|a| a == "mouse"),
         kbd: args.allow.iter().any(|a| a == "kbd"),
         pad: args.allow.iter().any(|a| a == "pad"),
     };
     for a in &args.allow {
-        if a != "kbd" && a != "pad" && a != "none" {
-            anyhow::bail!("unknown --allow channel {a:?} (expected kbd|pad|none)");
+        if !matches!(a.as_str(), "mouse" | "kbd" | "pad" | "none") {
+            anyhow::bail!(
+                "unknown --allow channel {a:?} (expected mouse|kbd|pad|none)"
+            );
         }
     }
-    tracing::info!(kbd = allow.kbd, pad = allow.pad, "client input channels");
+    tracing::info!(
+        mouse = allow.mouse,
+        kbd = allow.kbd,
+        pad = allow.pad,
+        "client input channels"
+    );
 
     let pair = Arc::new(PairCfg {
         pin: args.pin.clone(),
@@ -380,6 +388,7 @@ async fn main() -> Result<()> {
 /// Which input channels the host accepts from clients, set by `--allow`.
 #[derive(Clone, Copy)]
 struct InputAllow {
+    mouse: bool,
     kbd: bool,
     pad: bool,
 }
@@ -400,9 +409,13 @@ async fn inject_loop(rx: pt_transport::InputReceiver, allow: InputAllow) {
         match rx.recv().await {
             Ok(Some(frame)) => {
                 if let Some(ev) = pt_input::decode_event(&frame) {
-                    let needs_pad =
-                        matches!(ev, pt_protocol::input::InputEvent::Gamepad { .. });
-                    if needs_pad && !allow.pad || !needs_pad && !allow.kbd {
+                    use pt_protocol::input::InputEvent as IE;
+                    let ok = match ev {
+                        IE::Gamepad { .. } => allow.pad,
+                        IE::Key { .. } => allow.kbd,
+                        _ => allow.mouse,
+                    };
+                    if !ok {
                         continue;
                     }
                     if let pt_protocol::input::InputEvent::Gamepad {
@@ -573,6 +586,7 @@ async fn serve(
     control
         .send(
             &pt_protocol::Msg::InputGrants {
+                mouse: allow.mouse,
                 kbd: allow.kbd,
                 pad: allow.pad,
             }
