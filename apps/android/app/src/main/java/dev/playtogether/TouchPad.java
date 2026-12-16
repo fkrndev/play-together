@@ -25,7 +25,8 @@ public class TouchPad extends View {
         void moveAbs(float nx, float ny);      // normalized 0..65535 (TOUCH)
         void button(int btn, boolean down);    // 0=LMB 1=RMB 2=MMB
         void scroll(int dx, int dy);           // wheel notches
-        void zoom(int notches);                // pinch zoom (Ctrl+wheel)
+        void pinch(float factor, float cx, float cy); // client view zoom
+        void pan(float dx, float dy);          // pan the zoomed view
     }
 
     /** TOUCH = direct-touch click, CURSOR = trackpad with visible cursor. */
@@ -43,6 +44,10 @@ public class TouchPad extends View {
 
     private Listener listener;
     private int mode = MODE_CURSOR;
+    // Client-side view transform (pinch zoom): the video is drawn
+    // scaled/panned, so touch points must be mapped back through the
+    // inverse before they become normalized host coordinates.
+    private float vScale = 1f, vTx = 0f, vTy = 0f;
 
     // Finger bookkeeping.
     private float downX, downY, lastX, lastY;
@@ -75,9 +80,13 @@ public class TouchPad extends View {
         if (tapDrag) { listener.button(0, false); tapDrag = false; }
     }
 
+    public void setViewTransform(float scale, float tx, float ty) {
+        vScale = scale; vTx = tx; vTy = ty;
+    }
+
     private void norm(float x, float y, float[] out) {
-        out[0] = x * 65535f / Math.max(1, getWidth());
-        out[1] = y * 65535f / Math.max(1, getHeight());
+        out[0] = ((x - vTx) / vScale) * 65535f / Math.max(1, getWidth());
+        out[1] = ((y - vTy) / vScale) * 65535f / Math.max(1, getHeight());
     }
 
     @Override
@@ -146,6 +155,13 @@ public class TouchPad extends View {
                     if (si >= 0) {
                         float sx = ev.getX(si), sy = ev.getY(si);
                         float sep = (float) Math.hypot(sx - px, sy - py);
+                        // Separation change = client-side view zoom in
+                        // both modes — it never reaches the host.
+                        float factor = prevSep > 1 ? sep / prevSep : 1f;
+                        if (Math.abs(factor - 1f) > 0.02f) {
+                            listener.pinch(factor,
+                                    (px + sx) / 2f, (py + sy) / 2f);
+                        }
                         if (mode == MODE_CURSOR) {
                             float sepDown = (float) Math.hypot(
                                     sepDownX - downX, sepDownY - downY);
@@ -157,23 +173,21 @@ public class TouchPad extends View {
                                 }
                                 relMove(ddx, ddy);
                             } else if (sepDown < DRAG_SEPARATION) {
-                                scrollAcc += (int) ddy;
-                                emitScroll();
+                                if (vScale > 1.01f) {
+                                    listener.pan(ddx, ddy);
+                                } else {
+                                    scrollAcc += (int) ddy;
+                                    emitScroll();
+                                }
                             }
                         } else {
-                            // TOUCH: shared vertical motion = scroll
-                            // (natural — content follows the fingers),
-                            // separation change = pinch zoom.
-                            scrollAcc += (int) ddy;
-                            emitScroll();
-                            zoomAcc += (int) (sep - prevSep);
-                            while (zoomAcc >= ZOOM_STEP) {
-                                zoomAcc -= ZOOM_STEP;
-                                listener.zoom(1);
-                            }
-                            while (zoomAcc <= -ZOOM_STEP) {
-                                zoomAcc += ZOOM_STEP;
-                                listener.zoom(-1);
+                            // TOUCH: zoomed in = pan the view; zoomed
+                            // out = scroll (natural direction).
+                            if (vScale > 1.01f) {
+                                listener.pan(ddx, ddy);
+                            } else {
+                                scrollAcc += (int) ddy;
+                                emitScroll();
                             }
                         }
                         prevSep = sep;

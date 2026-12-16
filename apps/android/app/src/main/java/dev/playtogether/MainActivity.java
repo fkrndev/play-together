@@ -77,6 +77,9 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     private LinearLayout fabBar;
     private boolean imeUp;
     private float cursorX = -1, cursorY = -1;
+    // Client-side view zoom — scales the video surface only; never
+    // sent to the host.
+    private float viewScale = 1f, viewTx = 0f, viewTy = 0f;
     private static final int MOUSE_TOUCH = 0, MOUSE_CURSOR = 1;
     private int mouseMode = MOUSE_CURSOR;
     private Button remapBtn, gearBtn;
@@ -153,14 +156,17 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                 // land exactly on it — send the drawn position as an
                 // absolute move, not a relative delta. Otherwise the
                 // two pointers drift and clicks land off-target.
+                // cursorX/Y live in *video* space so the pointer stays
+                // glued to its spot while the view is zoomed/panned.
                 if (cursorX < 0) {
                     cursorX = root.getWidth() / 2f;
                     cursorY = root.getHeight() / 2f;
                 }
-                cursorX = Math.max(0, Math.min(root.getWidth(), cursorX + dx));
-                cursorY = Math.max(0, Math.min(root.getHeight(), cursorY + dy));
-                cursorView.setTranslationX(cursorX);
-                cursorView.setTranslationY(cursorY);
+                cursorX = Math.max(0, Math.min(root.getWidth(),
+                        cursorX + dx / viewScale));
+                cursorY = Math.max(0, Math.min(root.getHeight(),
+                        cursorY + dy / viewScale));
+                placeCursor();
                 if (session != 0) {
                     PtNative.nativeMouseAbs(session,
                             (int) (cursorX * 65535f / Math.max(1, root.getWidth())),
@@ -177,12 +183,11 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
             @Override public void scroll(int dx, int dy) {
                 if (session != 0) sendWheel(dy);
             }
-            @Override public void zoom(int notches) {
-                if (session == 0) return;
-                // Pinch = Ctrl+wheel, the standard desktop zoom.
-                PtNative.nativeKey(session, 0x1D, true);
-                sendWheel(notches);
-                PtNative.nativeKey(session, 0x1D, false);
+            @Override public void pinch(float factor, float cx, float cy) {
+                viewPinch(factor, cx, cy);
+            }
+            @Override public void pan(float dx, float dy) {
+                viewPan(dx, dy);
             }
         });
         root.addView(touchPad, new FrameLayout.LayoutParams(
@@ -856,6 +861,10 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
             rmbBtn.setVisibility(View.GONE);
             cursorView.setVisibility(View.GONE);
             hideKeyboard();
+            if (viewScale != 1f) {
+                viewScale = 1f; viewTx = viewTy = 0;
+                applyViewTransform();
+            }
             return;
         }
         // Pick a legal mode if none / current one got revoked.
@@ -1127,6 +1136,49 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                 new LinearLayout.LayoutParams(dp(46), dp(46));
         lp.setMargins(dp(5), 0, dp(5), 0);
         return lp;
+    }
+
+    /** Zoom the rendered video around the pinch centroid. */
+    private void viewPinch(float factor, float cx, float cy) {
+        float ns = Math.max(1f, Math.min(4f, viewScale * factor));
+        // Keep the video point under the centroid fixed.
+        viewTx = cx - (cx - viewTx) * ns / viewScale;
+        viewTy = cy - (cy - viewTy) * ns / viewScale;
+        viewScale = ns;
+        clampViewTrans();
+        applyViewTransform();
+    }
+
+    private void viewPan(float dx, float dy) {
+        viewTx += dx;
+        viewTy += dy;
+        clampViewTrans();
+        applyViewTransform();
+    }
+
+    private void clampViewTrans() {
+        float w = root.getWidth(), h = root.getHeight();
+        viewTx = Math.max(w * (1 - viewScale), Math.min(0, viewTx));
+        viewTy = Math.max(h * (1 - viewScale), Math.min(0, viewTy));
+        if (viewScale <= 1.001f) { viewScale = 1f; viewTx = viewTy = 0; }
+    }
+
+    private void applyViewTransform() {
+        surfaceView.setPivotX(0);
+        surfaceView.setPivotY(0);
+        surfaceView.setScaleX(viewScale);
+        surfaceView.setScaleY(viewScale);
+        surfaceView.setTranslationX(viewTx);
+        surfaceView.setTranslationY(viewTy);
+        touchPad.setViewTransform(viewScale, viewTx, viewTy);
+        placeCursor();
+    }
+
+    /** Position the drawn cursor — video coords → view coords. */
+    private void placeCursor() {
+        if (cursorX < 0) return;
+        cursorView.setTranslationX(cursorX * viewScale + viewTx);
+        cursorView.setTranslationY(cursorY * viewScale + viewTy);
     }
 
     private void setMouseMode(int m) {
