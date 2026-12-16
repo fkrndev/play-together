@@ -184,14 +184,15 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         statsView.setTextColor(0xFF4ADE80);
         statsView.setTextSize(11);
         statsView.setTypeface(android.graphics.Typeface.MONOSPACE);
-        statsView.setBackground(strokedPill(0xB0101824, 0x55384656, 16));
-        statsView.setPadding(dp(12), dp(6), dp(12), dp(6));
-        // Centered under the pad's start/select meta row (≈13.5% down);
-        // the margin is re-set on session start once root is laid out.
+        statsView.setGravity(android.view.Gravity.RIGHT);
+        // Top-right corner, stacked "60 fps / 30 ms", no background —
+        // a soft shadow keeps it readable over bright scenes.
+        statsView.setShadowLayer(4f, 0, 0, 0xCC000000);
         statsLp = new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.WRAP_CONTENT,
                 FrameLayout.LayoutParams.WRAP_CONTENT,
-                android.view.Gravity.TOP | android.view.Gravity.CENTER_HORIZONTAL);
+                android.view.Gravity.TOP | android.view.Gravity.END);
+        statsLp.setMargins(0, dp(10), dp(10), 0);
         statsView.setLayoutParams(statsLp);
         root.addView(statsView);
 
@@ -1019,10 +1020,6 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                 gearBtn.setVisibility(View.GONE);
                 homeScroll.setVisibility(View.GONE);
                 waveView.setVisibility(View.GONE);
-                // Park the stats badge just under the pad's meta row
-                // (start/select sit at 0.02–0.13 of the screen height).
-                statsLp.topMargin = (int) (surfaceView.getHeight() * 0.135f);
-                statsView.setLayoutParams(statsLp);
                 errView.setText("");
                 statusView.setText("Menghubungkan ke host…");
                 statusView.setVisibility(View.VISIBLE);
@@ -1317,7 +1314,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                         + " a_in=" + aIn + " a_out=" + aOut + " a_pcm=" + aPcm
                         + " [" + aFmt + "]");
                 String[] p = PtNative.nativePerf(session).split(" ");
-                statsView.setText(p[0] + " fps · " + p[1] + " ms");
+                statsView.setText(p[0] + " fps\n" + p[1] + " ms");
                 // Pre-first-frame stage text so the black screen explains
                 // itself; aus>0 means at least one frame has been drawn.
                 long aus = statNum(raw, "aus"), shards = statNum(raw, "shards");
