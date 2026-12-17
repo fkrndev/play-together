@@ -346,7 +346,23 @@ async fn main() -> Result<()> {
         });
         let v = viewers.clone();
         let ex_pid = resolve_exclude_pid(args.exclude_audio.as_deref());
-        std::thread::spawn(move || audio_loop(v, ex_pid));
+        // Same supervision as video: losing the loopback device (default
+        // output switched, driver reset) must not silence the stream for
+        // good. The sequence counter outlives restarts so clients' jitter
+        // buffers keep accepting packets.
+        std::thread::spawn(move || {
+            let mut seq = 0u32;
+            loop {
+                audio_loop(&v, ex_pid, &mut seq);
+                #[cfg(not(windows))]
+                return;
+                #[cfg(windows)]
+                {
+                    tracing::warn!("audio producer stopped — restarting in 3 s");
+                    std::thread::sleep(std::time::Duration::from_secs(3));
+                }
+            }
+        });
     }
 
     let allow = InputAllow {
@@ -379,6 +395,7 @@ async fn main() -> Result<()> {
         devices_path,
         known: Mutex::new(args.known_devices.clone()),
         limiter: Mutex::new(PinLimiter::default()),
+        pads: Arc::new(Mutex::new(pt_virtual_gamepad::PadPool::new())),
         preauth: std::sync::atomic::AtomicUsize::new(0),
         next_session: std::sync::atomic::AtomicU64::new(1),
     });
@@ -454,6 +471,9 @@ fn mouse_target(display: Option<u32>) -> Option<(i32, i32, i32, i32)> {
     }
 }
 
+/// Virtual pads of every player, keyed by roster slot.
+type SharedPads = Arc<Mutex<pt_virtual_gamepad::PadPool>>;
+
 /// Longest `Text` event the host replays (UTF-16 units).
 const MAX_TEXT_UNITS: usize = 4096;
 /// Largest clipboard text relayed in either direction.
@@ -475,10 +495,22 @@ fn event_allowed(ev: &pt_protocol::input::InputEvent, allow: InputAllow) -> bool
 /// run on the async runtime). Events outside the granted channels are
 /// dropped before reaching it — the grant is enforced here, not trusted
 /// to clients. `has_slot`: viewers without a player slot get no pad.
-async fn inject_loop(rx: pt_transport::InputReceiver, allow: InputAllow, has_slot: bool) {
+async fn inject_loop(
+    rx: pt_transport::InputReceiver,
+    allow: InputAllow,
+    slot: Option<u8>,
+    pads: SharedPads,
+) {
     use pt_protocol::input::InputEvent as IE;
+    let has_slot = slot.is_some();
     let (tx, thread_rx) = std::sync::mpsc::sync_channel::<IE>(1024);
     std::thread::spawn(move || inject_worker(thread_rx, allow.target));
+    // The virtual pad has its own thread: plugging it in can block for
+    // seconds in the driver and must not stall keys and mouse.
+    let (pad_tx, pad_rx) = std::sync::mpsc::sync_channel::<pt_virtual_gamepad::X360State>(256);
+    if let Some(slot) = slot.filter(|_| allow.pad) {
+        std::thread::spawn(move || pad_worker(pad_rx, slot, pads));
+    }
     loop {
         match rx.recv().await {
             Ok(Some(frame)) => {
@@ -491,7 +523,29 @@ async fn inject_loop(rx: pt_transport::InputReceiver, allow: InputAllow, has_slo
                 match &ev {
                     // One virtual pad per client (every client sends pad
                     // 0), and only for devices that hold a player slot.
-                    IE::Gamepad { pad, .. } if !has_slot || *pad != 0 => continue,
+                    IE::Gamepad {
+                        pad,
+                        buttons,
+                        left_trigger,
+                        right_trigger,
+                        lx,
+                        ly,
+                        rx,
+                        ry,
+                    } => {
+                        if has_slot && *pad == 0 {
+                            let _ = pad_tx.try_send(pt_virtual_gamepad::X360State {
+                                buttons: *buttons,
+                                left_trigger: *left_trigger,
+                                right_trigger: *right_trigger,
+                                lx: *lx,
+                                ly: *ly,
+                                rx: *rx,
+                                ry: *ry,
+                            });
+                        }
+                        continue;
+                    }
                     IE::Text(t) if t.encode_utf16().count() > MAX_TEXT_UNITS => continue,
                     _ => {}
                 }
@@ -508,10 +562,43 @@ async fn inject_loop(rx: pt_transport::InputReceiver, allow: InputAllow, has_slo
     }
 }
 
+/// Feeds one player's virtual pad. The pad is plugged in as soon as the
+/// worker starts (keyed by roster slot in a pool shared by all clients, so
+/// a reconnect reuses it and pads reach games in join order) and released
+/// — not unplugged — when the client goes away.
+fn pad_worker(
+    rx: std::sync::mpsc::Receiver<pt_virtual_gamepad::X360State>,
+    slot: u8,
+    pads: SharedPads,
+) {
+    let mut errors = 0u64;
+    let mut log = |e: String| {
+        errors += 1;
+        if errors == 1 || errors % 200 == 0 {
+            tracing::warn!(errors, slot, "virtual pad: {e}");
+        }
+    };
+    if let Err(e) = pads.lock().unwrap().ensure(slot) {
+        log(format!("{e:?}"));
+    }
+    while let Ok(state) = rx.recv() {
+        if let Err(e) = pads.lock().unwrap().update(slot, &state) {
+            log(format!("{e:?}"));
+        }
+    }
+    let _ = pads
+        .lock()
+        .unwrap()
+        .update(slot, &pt_virtual_gamepad::X360State::default());
+}
+
 /// Replays events on its own thread; when the channel closes (client
 /// left) every key and mouse button still held is released so nothing
 /// stays stuck on the host.
-fn inject_worker(rx: std::sync::mpsc::Receiver<pt_protocol::input::InputEvent>, target: Option<(i32, i32, i32, i32)>) {
+fn inject_worker(
+    rx: std::sync::mpsc::Receiver<pt_protocol::input::InputEvent>,
+    target: Option<(i32, i32, i32, i32)>,
+) {
     use pt_protocol::input::InputEvent as IE;
     let mut injector = match pt_input::Injector::new() {
         Ok(mut i) => {
@@ -523,7 +610,6 @@ fn inject_worker(rx: std::sync::mpsc::Receiver<pt_protocol::input::InputEvent>, 
             return;
         }
     };
-    let mut pads = pt_virtual_gamepad::PadPool::new();
     let mut held_keys = std::collections::HashSet::<u32>::new();
     let mut held_buttons = std::collections::HashSet::<u8>::new();
     let mut errors = 0u64;
@@ -545,30 +631,7 @@ fn inject_worker(rx: std::sync::mpsc::Receiver<pt_protocol::input::InputEvent>, 
             }
             _ => {}
         }
-        let res = if let IE::Gamepad {
-            pad,
-            buttons,
-            left_trigger,
-            right_trigger,
-            lx,
-            ly,
-            rx,
-            ry,
-        } = ev
-        {
-            let state = pt_virtual_gamepad::X360State {
-                buttons,
-                left_trigger,
-                right_trigger,
-                lx,
-                ly,
-                rx,
-                ry,
-            };
-            pads.update(pad, &state).map_err(|e| format!("virtual pad: {e:?}"))
-        } else {
-            injector.inject(&ev).map_err(|e| format!("inject: {e:#}"))
-        };
+        let res = injector.inject(&ev).map_err(|e| format!("inject: {e:#}"));
         // A failed SendInput (secure desktop, UAC prompt) is transient:
         // keep serving the channel instead of going deaf until reconnect.
         if let Err(e) = res {
@@ -641,35 +704,113 @@ const HANDSHAKE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20
 /// Failed PIN attempts allowed before pairing is locked out.
 const PIN_FREE_ATTEMPTS: u32 = 5;
 
-/// Process-wide limiter for PIN guesses. A 4-digit PIN falls to brute
-/// force in minutes otherwise, so after a few failures pairing is shut
-/// for a growing period (30 s doubling, capped at 30 min). Known devices
-/// are unaffected.
-#[derive(Default)]
-struct PinLimiter {
+/// Failed PIN attempts allowed process-wide (all addresses together)
+/// before pairing is locked for everyone. Higher than the per-address
+/// allowance so one noisy peer can't lock out the others, but still
+/// bounded so spreading guesses over many addresses doesn't help.
+const PIN_GLOBAL_FREE_ATTEMPTS: u32 = 20;
+/// Tracked addresses; the oldest entry is evicted past this.
+const MAX_TRACKED_IPS: usize = 1024;
+/// A failure counter older than this is forgotten.
+const PIN_FORGET_AFTER: std::time::Duration = std::time::Duration::from_secs(600);
+
+/// Escalating lockout for one counter: free attempts, then 30 s doubling
+/// (capped at 30 min).
+#[derive(Default, Clone)]
+struct Backoff {
     failures: u32,
     locked_until: Option<std::time::Instant>,
+    last_failure: Option<std::time::Instant>,
+}
+
+impl Backoff {
+    fn wait(&self, now: std::time::Instant) -> Option<std::time::Duration> {
+        self.locked_until.and_then(|t| t.checked_duration_since(now)).filter(|d| !d.is_zero())
+    }
+
+    fn failed(&mut self, free: u32, now: std::time::Instant) {
+        if self
+            .last_failure
+            .is_some_and(|t| now.duration_since(t) > PIN_FORGET_AFTER)
+            && self.wait(now).is_none()
+        {
+            self.failures = 0;
+        }
+        self.failures += 1;
+        self.last_failure = Some(now);
+        if self.failures >= free {
+            let secs = (30u64 << (self.failures - free).min(6)).min(1800);
+            self.locked_until = Some(now + std::time::Duration::from_secs(secs));
+        }
+    }
+}
+
+/// Limiter for PIN guesses. A 6-digit PIN still falls to unthrottled
+/// brute force, so after a few failures pairing is shut for a growing
+/// period. The lockout is per remote address (an IPv6 /64 counts as one),
+/// so a stranger burning guesses doesn't lock out a friend on another
+/// connection; a looser global counter backstops attackers who rotate
+/// addresses. Known devices never reach this. Connections that arrive
+/// through the relay all share the relay's address.
+#[derive(Default)]
+struct PinLimiter {
+    global: Backoff,
+    per_ip: std::collections::HashMap<std::net::IpAddr, Backoff>,
+}
+
+/// Collapse an address to the unit an attacker controls cheaply.
+fn limiter_key(ip: std::net::IpAddr) -> std::net::IpAddr {
+    match ip.to_canonical() {
+        std::net::IpAddr::V6(v6) => {
+            let mut o = v6.octets();
+            o[8..].fill(0);
+            std::net::IpAddr::V6(o.into())
+        }
+        v4 => v4,
+    }
 }
 
 impl PinLimiter {
-    /// `Err(wait)` while locked out.
-    fn check(&self) -> Result<(), std::time::Duration> {
-        match self.locked_until {
-            Some(t) if t > std::time::Instant::now() => Err(t - std::time::Instant::now()),
-            _ => Ok(()),
+    /// `Err(wait)` while this address (or everyone) is locked out.
+    fn check(&self, ip: std::net::IpAddr) -> Result<(), std::time::Duration> {
+        let now = std::time::Instant::now();
+        let mine = self.per_ip.get(&limiter_key(ip)).and_then(|b| b.wait(now));
+        match (self.global.wait(now), mine) {
+            (None, None) => Ok(()),
+            (a, b) => Err(a.into_iter().chain(b).max().unwrap_or_default()),
         }
     }
 
-    fn failed(&mut self) {
-        self.failures += 1;
-        if self.failures >= PIN_FREE_ATTEMPTS {
-            let secs = (30u64 << (self.failures - PIN_FREE_ATTEMPTS).min(6)).min(1800);
-            self.locked_until = Some(std::time::Instant::now() + std::time::Duration::from_secs(secs));
+    fn failed(&mut self, ip: std::net::IpAddr) {
+        let now = std::time::Instant::now();
+        self.global.failed(PIN_GLOBAL_FREE_ATTEMPTS, now);
+        let key = limiter_key(ip);
+        if !self.per_ip.contains_key(&key) && self.per_ip.len() >= MAX_TRACKED_IPS {
+            // Drop expired entries first, then the stalest one.
+            self.per_ip.retain(|_, b| {
+                b.wait(now).is_some()
+                    || b.last_failure.is_some_and(|t| now.duration_since(t) < PIN_FORGET_AFTER)
+            });
+            if self.per_ip.len() >= MAX_TRACKED_IPS {
+                if let Some(old) = self
+                    .per_ip
+                    .iter()
+                    .min_by_key(|(_, b)| b.last_failure)
+                    .map(|(k, _)| *k)
+                {
+                    self.per_ip.remove(&old);
+                }
+            }
         }
+        self.per_ip
+            .entry(key)
+            .or_default()
+            .failed(PIN_FREE_ATTEMPTS, now);
     }
 
-    fn succeeded(&mut self) {
-        *self = Self::default();
+    fn succeeded(&mut self, ip: std::net::IpAddr) {
+        self.per_ip.remove(&limiter_key(ip));
+        self.global = Backoff::default();
     }
 }
 
@@ -681,6 +822,7 @@ struct PairCfg {
     /// Devices trusted in this process lifetime (paired or pre-seeded).
     known: Mutex<Vec<String>>,
     limiter: Mutex<PinLimiter>,
+    pads: SharedPads,
     /// Connections currently in the pre-auth phase.
     preauth: std::sync::atomic::AtomicUsize,
     next_session: std::sync::atomic::AtomicU64,
@@ -785,7 +927,7 @@ async fn serve(
             .await;
             anyhow::bail!("unpaired device {peer} and no --pin configured");
         };
-        let locked = pair.limiter.lock().unwrap().check();
+        let locked = pair.limiter.lock().unwrap().check(remote.ip());
         if let Err(wait) = locked {
             reject(
                 &control,
@@ -804,13 +946,13 @@ async fn serve(
             .await
             .unwrap_or_else(|_| Err(anyhow::anyhow!("pairing timed out")));
         if let Err(e) = paired {
-            pair.limiter.lock().unwrap().failed();
+            pair.limiter.lock().unwrap().failed(remote.ip());
             // Let the Error frame reach the client before we drop the
             // connection.
             tokio::time::sleep(std::time::Duration::from_millis(150)).await;
             return Err(e);
         }
-        pair.limiter.lock().unwrap().succeeded();
+        pair.limiter.lock().unwrap().succeeded(remote.ip());
         // Trust on first successful pairing — persist + trust in-memory.
         // `hello.device_fp` was verified equal to the certificate's
         // fingerprint, so it is plain hex and safe to write.
@@ -907,10 +1049,10 @@ async fn serve(
 
         // Input channel (uni stream tagged 0x01) → SendInput injection.
         let conn_in = conn.clone();
-        let has_slot = slot.is_some();
+        let pads = pair.pads.clone();
         tokio::spawn(async move {
             match conn_in.accept_input().await {
-                Ok(rx) => inject_loop(rx, allow, has_slot).await,
+                Ok(rx) => inject_loop(rx, allow, slot, pads).await,
                 Err(e) => tracing::debug!("input stream: {e:#}"),
             }
         });
@@ -988,12 +1130,14 @@ async fn serve(
     viewers.lock().unwrap().retain(|c| c.conn.stable_id() != id);
     // Only evicts the slot while this session still owns it (a reconnect
     // of the same device may have taken it over).
-    if roster
+    let freed = roster
         .lock()
         .unwrap()
-        .leave_session(&hello.device_fp, sid)
-        .is_some()
-    {
+        .leave_session(&hello.device_fp, sid);
+    if let Some(slot) = freed {
+        pair.pads.lock().unwrap().remove(slot);
+    }
+    if freed.is_some() {
         let players = roster.lock().unwrap().players();
         broadcast(&viewers, &pt_protocol::Msg::PlayerRoster(players)).await;
     }
@@ -1796,7 +1940,7 @@ fn resolve_exclude_pid(arg: Option<&str>) -> Option<u32> {
 
 /// WASAPI loopback → Opus 10 ms frames → AudioPacket datagrams to all
 /// viewers. Runs on its own cadence alongside `stream_loop`.
-fn audio_loop(viewers: Viewers, exclude_pid: Option<u32>) {
+fn audio_loop(viewers: &Viewers, exclude_pid: Option<u32>, seq: &mut u32) {
     #[cfg(not(windows))]
     {
         let _ = viewers;
@@ -1830,7 +1974,6 @@ fn audio_loop(viewers: Viewers, exclude_pid: Option<u32>) {
             }
         };
         let mut remainder: Vec<f32> = Vec::with_capacity(FRAME_PCM * 2);
-        let mut seq = 0u32;
         let started = std::time::Instant::now();
         tracing::info!("audio producer started (48kHz stereo Opus 128k)");
 
@@ -1853,11 +1996,11 @@ fn audio_loop(viewers: Viewers, exclude_pid: Option<u32>) {
                     }
                 };
                 let pkt = AudioPacket {
-                    seq,
+                    seq: *seq,
                     pts_us: started.elapsed().as_micros() as u64,
                     data,
                 };
-                seq += 1;
+                *seq = seq.wrapping_add(1);
                 let bytes = pkt.encode();
                 let mut v = viewers.lock().unwrap();
                 v.retain(|c| !c.conn.is_closed());
@@ -1878,7 +2021,56 @@ fn pace(started: std::time::Instant, frame_idx: u64, fps: u32) {
 
 #[cfg(test)]
 mod tests {
-    use super::Pacer;
+    use super::{PIN_FREE_ATTEMPTS, PIN_GLOBAL_FREE_ATTEMPTS, Pacer, PinLimiter};
+    use std::net::IpAddr;
+
+    fn ip(s: &str) -> IpAddr {
+        s.parse().unwrap()
+    }
+
+    #[test]
+    fn pin_lockout_is_per_address() {
+        let mut l = PinLimiter::default();
+        let attacker = ip("203.0.113.9");
+        let friend = ip("198.51.100.4");
+        for _ in 0..PIN_FREE_ATTEMPTS {
+            assert!(l.check(attacker).is_ok());
+            l.failed(attacker);
+        }
+        assert!(l.check(attacker).is_err(), "attacker is locked out");
+        assert!(l.check(friend).is_ok(), "a different address is unaffected");
+    }
+
+    #[test]
+    fn pin_lockout_groups_ipv6_by_64() {
+        let mut l = PinLimiter::default();
+        for i in 0..PIN_FREE_ATTEMPTS {
+            l.failed(ip(&format!("2001:db8:1:2::{:x}", i + 1)));
+        }
+        assert!(l.check(ip("2001:db8:1:2:ffff::1")).is_err());
+        assert!(l.check(ip("2001:db8:1:3::1")).is_ok());
+    }
+
+    #[test]
+    fn pin_global_cap_stops_address_rotation() {
+        let mut l = PinLimiter::default();
+        for i in 0..PIN_GLOBAL_FREE_ATTEMPTS {
+            l.failed(ip(&format!("10.0.{}.{}", i / 200, i % 200 + 1)));
+        }
+        assert!(l.check(ip("172.16.0.1")).is_err(), "everyone is locked");
+    }
+
+    #[test]
+    fn pin_success_clears_the_counters() {
+        let mut l = PinLimiter::default();
+        let a = ip("192.0.2.1");
+        for _ in 0..PIN_FREE_ATTEMPTS {
+            l.failed(a);
+        }
+        assert!(l.check(a).is_err());
+        l.succeeded(a);
+        assert!(l.check(a).is_ok());
+    }
 
     #[test]
     fn pacer_passes_within_budget() {

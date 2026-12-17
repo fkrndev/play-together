@@ -33,6 +33,49 @@ fn normalize_code(s: &str) -> String {
         .collect()
 }
 
+fn yes() -> bool {
+    true
+}
+
+fn default_quality() -> String {
+    "seimbang".to_string()
+}
+
+/// What the user lets guests do while this PC is shared, remembered
+/// between launches.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct HostSettings {
+    #[serde(default = "yes")]
+    allow_mouse: bool,
+    #[serde(default = "yes")]
+    allow_kbd: bool,
+    #[serde(default = "yes")]
+    allow_pad: bool,
+    #[serde(default = "yes")]
+    allow_clipboard: bool,
+    /// Sync the clipboard when joining someone else's PC.
+    #[serde(default = "yes")]
+    join_clipboard: bool,
+    #[serde(default = "default_quality")]
+    quality: String,
+    #[serde(default)]
+    mute_app: String,
+}
+
+impl Default for HostSettings {
+    fn default() -> Self {
+        Self {
+            allow_mouse: true,
+            allow_kbd: true,
+            allow_pad: true,
+            allow_clipboard: true,
+            join_clipboard: true,
+            quality: default_quality(),
+            mute_app: String::new(),
+        }
+    }
+}
+
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 struct LauncherConfig {
     #[serde(default)]
@@ -41,6 +84,8 @@ struct LauncherConfig {
     last_host: Option<String>,
     #[serde(default)]
     player_name: String,
+    #[serde(default)]
+    settings: HostSettings,
 }
 
 fn config_path(app: &AppHandle) -> std::path::PathBuf {
@@ -148,6 +193,7 @@ fn host_start(
     allow_mouse: bool,
     allow_kbd: bool,
     allow_pad: bool,
+    allow_clipboard: Option<bool>,
     mute_app: Option<String>,
     quality: Option<String>,
 ) -> Result<(), String> {
@@ -163,6 +209,7 @@ fn host_start(
             allow_mouse,
             allow_kbd,
             allow_pad,
+            allow_clipboard.unwrap_or(true),
             mute_app.as_deref(),
             quality.as_deref(),
         )
@@ -180,6 +227,25 @@ fn audio_apps() -> Vec<pt_audio::capture::AudioApp> {
     #[cfg(not(windows))]
     {
         Vec::new()
+    }
+}
+
+/// Forget every pinned host certificate (`known_hosts.txt` of the
+/// engine's default identity dir). Needed when a friend reinstalls and
+/// their host identity legitimately changes.
+#[tauri::command]
+fn forget_hosts(app: AppHandle) -> Result<(), String> {
+    let path = app
+        .path()
+        .config_dir()
+        .map_err(|e| e.to_string())?
+        .join("play-together")
+        .join("client")
+        .join("known_hosts.txt");
+    match std::fs::remove_file(&path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e.to_string()),
     }
 }
 
@@ -229,6 +295,7 @@ pub fn run() {
             set_streaming,
             host_start,
             host_stop,
+            forget_hosts,
             audio_apps,
         ])
         .setup(|app| {

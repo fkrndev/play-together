@@ -87,6 +87,11 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     private String editorSnapshot = "";
     private TextView tplValue;
     private LinearLayout editBar, settingsPanel;
+    private android.widget.ScrollView settingsScroll;
+    private LinearLayout recentRow;
+    private android.widget.HorizontalScrollView recentScroll;
+    private TextView recentLabel;
+    private boolean clipSync = true;
     private volatile int grants = 0x7;
     private int padTpl = PadOverlay.TPL_PS;
     private boolean kbdVisible = false;
@@ -209,6 +214,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         padTpl = prefs.getInt("pad_tpl", PadOverlay.TPL_PS);
         controlMode = prefs.getInt("ctl_mode", -1);
         mouseMode = prefs.getInt("mouse_mode", MOUSE_CURSOR);
+        clipSync = prefs.getBoolean("clip_sync", true);
         padOverlay.setTemplate(padTpl);
         String savedLayout = prefs.getString("pad_layout", "");
         if (!savedLayout.isEmpty()) padOverlay.restore(savedLayout);
@@ -427,7 +433,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         gearBtn.setPadding(dp(10), dp(6), dp(10), dp(6));
         gearBtn.setBackground(strokedPill(0x3315202E, 0x55384656, 14));
         gearBtn.setOnClickListener(
-                v -> settingsPanel.setVisibility(View.VISIBLE));
+                v -> settingsScroll.setVisibility(View.VISIBLE));
         FrameLayout.LayoutParams gearLp = new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.WRAP_CONTENT,
                 FrameLayout.LayoutParams.WRAP_CONTENT,
@@ -441,12 +447,22 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         // in-session remote bar stays minimal.
         settingsPanel = new LinearLayout(this);
         settingsPanel.setOrientation(LinearLayout.VERTICAL);
-        settingsPanel.setPadding(dp(20), dp(44), dp(20), dp(20));
-        settingsPanel.setBackgroundColor(0xF00B111C);
-        settingsPanel.setVisibility(View.GONE);
-        root.addView(settingsPanel, new FrameLayout.LayoutParams(
+        settingsPanel.setGravity(android.view.Gravity.CENTER_HORIZONTAL);
+        settingsPanel.setPadding(dp(20), dp(20), dp(20), dp(24));
+        settingsScroll = new android.widget.ScrollView(this);
+        settingsScroll.setBackgroundColor(0xFF0B111C);
+        settingsScroll.setFillViewport(true);
+        settingsScroll.setVisibility(View.GONE);
+        settingsScroll.addView(settingsPanel,
+                new android.widget.ScrollView.LayoutParams(
+                        android.widget.ScrollView.LayoutParams.MATCH_PARENT,
+                        android.widget.ScrollView.LayoutParams.WRAP_CONTENT));
+        root.addView(settingsScroll, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT));
+
+        int setW = Math.min(land ? dp(860) : dp(440),
+                getResources().getDisplayMetrics().widthPixels - dp(40));
 
         LinearLayout setHead = new LinearLayout(this);
         setHead.setOrientation(LinearLayout.HORIZONTAL);
@@ -455,9 +471,9 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         back.setText("‹");
         back.setTextSize(30);
         back.setTextColor(0xFF8B98A8);
-        back.setPadding(dp(4), 0, dp(14), dp(4));
+        back.setPadding(dp(8), 0, dp(16), dp(4));
         back.setOnClickListener(
-                v -> settingsPanel.setVisibility(View.GONE));
+                v -> settingsScroll.setVisibility(View.GONE));
         setHead.addView(back);
         TextView setTitle = new TextView(this);
         setTitle.setText("PENGATURAN");
@@ -466,11 +482,69 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         setTitle.setTextColor(0xFFFFFFFF);
         setTitle.setLetterSpacing(0.12f);
         setHead.addView(setTitle);
-        settingsPanel.addView(setHead,
-                margin(dp(0), 0, dp(0), dp(20)));
+        settingsPanel.addView(setHead, new LinearLayout.LayoutParams(
+                setW, LinearLayout.LayoutParams.WRAP_CONTENT));
 
-        int setW = Math.min(dp(440),
-                getResources().getDisplayMetrics().widthPixels - dp(40));
+        // Landscape: two columns side by side; portrait: one column.
+        int gap = dp(24);
+        int colW = land
+                ? Math.min(dp(420), (setW - gap) / 2) : setW;
+        LinearLayout cols = new LinearLayout(this);
+        cols.setOrientation(land
+                ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
+        LinearLayout colA = new LinearLayout(this);
+        colA.setOrientation(LinearLayout.VERTICAL);
+        cols.addView(colA, new LinearLayout.LayoutParams(
+                colW, LinearLayout.LayoutParams.WRAP_CONTENT));
+        LinearLayout colB = colA;
+        if (land) {
+            colB = new LinearLayout(this);
+            colB.setOrientation(LinearLayout.VERTICAL);
+            LinearLayout.LayoutParams bl = new LinearLayout.LayoutParams(
+                    colW, LinearLayout.LayoutParams.WRAP_CONTENT);
+            bl.setMargins(gap, 0, 0, 0);
+            cols.addView(colB, bl);
+        }
+        settingsPanel.addView(cols, new LinearLayout.LayoutParams(
+                land ? colW * 2 + gap : setW,
+                LinearLayout.LayoutParams.WRAP_CONTENT));
+
+        // -- profile
+        TextView secProfile = fieldLabel("PROFIL");
+        secProfile.setPadding(dp(4), dp(20), 0, dp(6));
+        colA.addView(secProfile, new LinearLayout.LayoutParams(
+                colW, LinearLayout.LayoutParams.WRAP_CONTENT));
+        EditText nameField = field(deviceName());
+        nameField.setText(prefs.getString("dev_name", ""));
+        nameField.setFilters(new android.text.InputFilter[]{
+                new android.text.InputFilter.LengthFilter(32)});
+        nameField.setImeOptions(
+                android.view.inputmethod.EditorInfo.IME_ACTION_DONE
+                        | android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI);
+        nameField.addTextChangedListener(new android.text.TextWatcher() {
+            @Override public void beforeTextChanged(
+                    CharSequence c, int a, int b, int d) {}
+            @Override public void onTextChanged(
+                    CharSequence c, int a, int b, int d) {}
+            @Override public void afterTextChanged(android.text.Editable e) {
+                prefs.edit().putString("dev_name", e.toString().trim()).apply();
+            }
+        });
+        colA.addView(nameField, new LinearLayout.LayoutParams(
+                colW, LinearLayout.LayoutParams.WRAP_CONTENT));
+        TextView nameHint = new TextView(this);
+        nameHint.setText("Nama yang tampil di daftar pemain host");
+        nameHint.setTextSize(10);
+        nameHint.setTextColor(0xFF5B6674);
+        nameHint.setPadding(dp(4), dp(4), 0, 0);
+        colA.addView(nameHint, new LinearLayout.LayoutParams(
+                colW, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+        // -- controls
+        TextView secCtl = fieldLabel("KONTROL");
+        secCtl.setPadding(dp(4), dp(20), 0, dp(6));
+        colA.addView(secCtl, new LinearLayout.LayoutParams(
+                colW, LinearLayout.LayoutParams.WRAP_CONTENT));
         // template gamepad → dropdown
         LinearLayout tplRow = settingsRow(
                 "Template gamepad", "Skin tombol on-screen");
@@ -480,8 +554,8 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         tplValue.setTextColor(0xFF4ADE80);
         tplRow.addView(tplValue);
         tplRow.setOnClickListener(this::showPadTplMenu);
-        settingsPanel.addView(tplRow, new LinearLayout.LayoutParams(
-                setW, LinearLayout.LayoutParams.WRAP_CONTENT));
+        colA.addView(tplRow, new LinearLayout.LayoutParams(
+                colW, LinearLayout.LayoutParams.WRAP_CONTENT));
         // layout editor
         LinearLayout layRow = settingsRow(
                 "Layout gamepad",
@@ -493,9 +567,49 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         layRow.addView(chev);
         layRow.setOnClickListener(v -> openPadEditor());
         LinearLayout.LayoutParams layLp = new LinearLayout.LayoutParams(
-                setW, LinearLayout.LayoutParams.WRAP_CONTENT);
-        layLp.setMargins(0, dp(12), 0, 0);
-        settingsPanel.addView(layRow, layLp);
+                colW, LinearLayout.LayoutParams.WRAP_CONTENT);
+        layLp.setMargins(0, dp(10), 0, 0);
+        colA.addView(layRow, layLp);
+
+        // -- connection
+        TextView secNet = fieldLabel("KONEKSI");
+        secNet.setPadding(dp(4), dp(20), 0, dp(6));
+        colB.addView(secNet, new LinearLayout.LayoutParams(
+                colW, LinearLayout.LayoutParams.WRAP_CONTENT));
+        colB.addView(switchRow("Sinkronkan clipboard",
+                "Salin teks antara HP dan PC host", clipSync, on -> {
+                    clipSync = on;
+                    prefs.edit().putBoolean("clip_sync", on).apply();
+                }), new LinearLayout.LayoutParams(
+                colW, LinearLayout.LayoutParams.WRAP_CONTENT));
+        LinearLayout forgetRow = settingsRow("Lupakan host tepercaya",
+                "Pakai kalau host diinstal ulang dan sertifikatnya berubah");
+        TextView chev2 = new TextView(this);
+        chev2.setText("›");
+        chev2.setTextSize(20);
+        chev2.setTextColor(0xFF8B98A8);
+        forgetRow.addView(chev2);
+        forgetRow.setOnClickListener(v -> {
+            java.util.List<MenuRow> rows = new java.util.ArrayList<>();
+            rows.add(new MenuRow("Ya, lupakan semua", false, true,
+                    this::forgetHosts, R.drawable.ic_close));
+            rows.add(new MenuRow("Batal", false, false, () -> {}));
+            showMenuSheet("Lupakan semua host tepercaya?", rows);
+        });
+        LinearLayout.LayoutParams forgetLp = new LinearLayout.LayoutParams(
+                colW, LinearLayout.LayoutParams.WRAP_CONTENT);
+        forgetLp.setMargins(0, dp(10), 0, 0);
+        colB.addView(forgetRow, forgetLp);
+
+        TextView ver = new TextView(this);
+        ver.setText("Play Together v" + versionName());
+        ver.setTextSize(10);
+        ver.setTextColor(0xFF5B6674);
+        ver.setGravity(android.view.Gravity.CENTER);
+        colB.addView(ver, new LinearLayout.LayoutParams(
+                colW, LinearLayout.LayoutParams.WRAP_CONTENT));
+        ((LinearLayout.LayoutParams) ver.getLayoutParams())
+                .setMargins(0, dp(24), 0, 0);
 
         // Logo: app icon (hidden in landscape).
         if (!land) {
@@ -535,9 +649,25 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         homePanel.addView(card, new LinearLayout.LayoutParams(
                 cardW, LinearLayout.LayoutParams.WRAP_CONTENT));
 
-        hostField = field("Kode 8 huruf dari teman");
-        hostField.setText(prefs.getString("last_host", "10.0.2.2:9777"));
-        pinField = field("Pin 4 angka");
+        hostField = field("Kode atau ip:port");
+        hostField.setText(prefs.getString("last_host", ""));
+        hostField.setInputType(android.text.InputType.TYPE_CLASS_TEXT
+                | android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+                | android.text.InputType.TYPE_TEXT_VARIATION_URI);
+        hostField.setImeOptions(
+                android.view.inputmethod.EditorInfo.IME_ACTION_NEXT
+                        | android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI);
+        pinField = field("PIN (6 angka)");
+        pinField.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
+        pinField.setFilters(new android.text.InputFilter[]{
+                new android.text.InputFilter.LengthFilter(8)});
+        pinField.setImeOptions(
+                android.view.inputmethod.EditorInfo.IME_ACTION_GO
+                        | android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI);
+        pinField.setOnEditorActionListener((tv, action, ev) -> {
+            connectBtn.performClick();
+            return true;
+        });
         // The PIN is a one-time pairing secret: never persisted. Drop any
         // copy an older build stored.
         prefs.edit().remove("last_pin").apply();
@@ -548,7 +678,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
             row.setOrientation(LinearLayout.HORIZONTAL);
             LinearLayout colH = new LinearLayout(this);
             colH.setOrientation(LinearLayout.VERTICAL);
-            colH.addView(fieldLabel("KODE"));
+            colH.addView(codeLabel());
             colH.addView(hostField, margin(dp(0), dp(6), dp(0), 0));
             LinearLayout.LayoutParams colLp = new LinearLayout.LayoutParams(
                     0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
@@ -568,7 +698,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
             row.addView(colP, colPp);
             card.addView(row, margin(dp(0), 0, dp(0), dp(14)));
         } else {
-            card.addView(fieldLabel("KODE"));
+            card.addView(codeLabel());
             card.addView(hostField, margin(dp(0), dp(6), dp(0), dp(14)));
             card.addView(fieldLabel("PIN"));
             card.addView(pinField, margin(dp(0), dp(6), dp(0), dp(4)));
@@ -580,7 +710,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         }
 
         connectBtn = new Button(this);
-        connectBtn.setText("CONNECT");
+        connectBtn.setText(CONNECT_LABEL);
         connectBtn.setTextSize(15);
         connectBtn.setTypeface(null, android.graphics.Typeface.BOLD);
         connectBtn.setTextColor(0xFFFFFFFF);
@@ -594,7 +724,32 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         errView.setTextColor(0xFFFF8080);
         errView.setTextSize(13);
         errView.setGravity(android.view.Gravity.CENTER);
+        errView.setVisibility(View.GONE);
+        errView.addTextChangedListener(new android.text.TextWatcher() {
+            @Override public void beforeTextChanged(
+                    CharSequence c, int a, int b, int d) {}
+            @Override public void onTextChanged(
+                    CharSequence c, int a, int b, int d) {}
+            @Override public void afterTextChanged(android.text.Editable e) {
+                errView.setVisibility(e.length() == 0
+                        ? View.GONE : View.VISIBLE);
+            }
+        });
         card.addView(errView, margin(dp(0), dp(12), dp(0), 0));
+
+        // Recently used hosts — tap to refill, long-press to forget.
+        recentLabel = fieldLabel("TERAKHIR DIPAKAI");
+        recentLabel.setPadding(0, dp(18), 0, dp(2));
+        homePanel.addView(recentLabel, new LinearLayout.LayoutParams(
+                cardW, LinearLayout.LayoutParams.WRAP_CONTENT));
+        recentScroll = new android.widget.HorizontalScrollView(this);
+        recentScroll.setHorizontalScrollBarEnabled(false);
+        recentRow = new LinearLayout(this);
+        recentRow.setOrientation(LinearLayout.HORIZONTAL);
+        recentScroll.addView(recentRow);
+        homePanel.addView(recentScroll, new LinearLayout.LayoutParams(
+                cardW, LinearLayout.LayoutParams.WRAP_CONTENT));
+        refreshRecent();
 
         TextView lanLabel = fieldLabel("PERANGKAT DI LAN");
         lanLabel.setPadding(0, dp(18), 0, 0);
@@ -608,7 +763,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
 
         if (!land) {
             TextView foot = new TextView(this);
-            foot.setText("Sentuh di luar kontrol = mouse · tombol kembali = berhenti");
+            foot.setText("Sentuh di luar kontrol = mouse · tombol kembali = menu jeda");
             foot.setTextSize(11);
             foot.setTextColor(0xFF5B6674);
             LinearLayout.LayoutParams footLp = new LinearLayout.LayoutParams(
@@ -619,6 +774,10 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         }
 
         setContentView(root);
+        // Home screen: pan the window so a focused field stays above the
+        // keyboard (the fullscreen theme never resizes).
+        getWindow().setSoftInputMode(
+                android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_PAN);
         getWindow().setStatusBarColor(0xFF0A0E14);
         getWindow().getDecorView().setSystemUiVisibility(
                 View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
@@ -675,6 +834,13 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     private String friendlyError(String raw) {
         if (raw == null) raw = "";
         String s = raw.toLowerCase();
+        if (s.contains("changed") && s.contains("refusing"))
+            return "Sertifikat host berubah. Kalau host memang diinstal ulang, "
+                    + "buka Pengaturan → Lupakan host tepercaya";
+        if (s.contains("too many"))
+            return "Terlalu banyak PIN salah — coba lagi sebentar lagi";
+        if (s.contains("full"))
+            return "Host penuh — tunggu ada pemain yang keluar";
         if (s.contains("pin") || s.contains("pairing"))
             return "PIN salah atau perangkat belum dipairing ke host";
         if (s.contains("registered") || s.contains("unknown host"))
@@ -702,7 +868,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
             LinearLayout row = new LinearLayout(this);
             row.setOrientation(LinearLayout.HORIZONTAL);
             row.setGravity(android.view.Gravity.CENTER_VERTICAL);
-            row.setBackground(strokedPill(0xFF151D2B, 0xFF2A3648, 14));
+            row.setBackground(ripple(strokedPill(0xFF151D2B, 0xFF2A3648, 14), 14));
             row.setPadding(dp(14), dp(6), dp(8), dp(6));
             LinearLayout col = new LinearLayout(this);
             col.setOrientation(LinearLayout.VERTICAL);
@@ -720,7 +886,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
             row.addView(col, new LinearLayout.LayoutParams(
                     0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
             Button join = new Button(this);
-            join.setText("JOIN");
+            join.setText("Gabung");
             join.setTextSize(12);
             join.setTypeface(null, android.graphics.Typeface.BOLD);
             join.setTextColor(0xFFFFFFFF);
@@ -737,6 +903,167 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
             row.addView(join);
             lanList.addView(row, margin(0, dp(8), 0, 0));
         }
+    }
+
+    private static final String CONNECT_LABEL = "Gabung";
+
+    private void toast(String msg) {
+        android.widget.Toast.makeText(this, msg,
+                android.widget.Toast.LENGTH_SHORT).show();
+    }
+
+    private String versionName() {
+        try {
+            String v = getPackageManager()
+                    .getPackageInfo(getPackageName(), 0).versionName;
+            return v == null ? "0.1" : v;
+        } catch (Exception e) {
+            return "?";
+        }
+    }
+
+    /** Name shown in the host's roster: the user's choice, else the model. */
+    private String playerName() {
+        String n = prefs.getString("dev_name", "").trim();
+        StringBuilder b = new StringBuilder();
+        for (int i = 0; i < n.length() && b.length() < 32; i++) {
+            char c = n.charAt(i);
+            if (!Character.isISOControl(c)) b.append(c);
+        }
+        return b.length() > 0 ? b.toString() : deviceName();
+    }
+
+    /** Forget every pinned host certificate. */
+    private void forgetHosts() {
+        java.io.File f = new java.io.File(getFilesDir(), "id/known_hosts.txt");
+        if (!f.exists() || f.delete()) {
+            toast("Host tepercaya dilupakan");
+        } else {
+            toast("Gagal menghapus daftar host tepercaya");
+        }
+    }
+
+    /** "KODE" caption with a paste shortcut that reads a shared invite. */
+    private View codeLabel() {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        row.addView(fieldLabel("KODE"), new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        TextView paste = new TextView(this);
+        paste.setText("Tempel");
+        paste.setTextSize(11);
+        paste.setTypeface(null, android.graphics.Typeface.BOLD);
+        paste.setTextColor(0xFF4C8DFF);
+        paste.setPadding(dp(10), 0, dp(2), 0);
+        paste.setOnClickListener(v -> pasteInvite());
+        row.addView(paste);
+        return row;
+    }
+
+    /** Fill code (+ PIN) from the clipboard, e.g. "k3h7q2mx / PIN 927813". */
+    private void pasteInvite() {
+        String text = "";
+        try {
+            ClipboardManager cm =
+                    (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+            if (cm.hasPrimaryClip()) {
+                ClipData c = cm.getPrimaryClip();
+                if (c != null && c.getItemCount() > 0
+                        && c.getItemAt(0).getText() != null) {
+                    text = c.getItemAt(0).getText().toString();
+                }
+            }
+        } catch (Exception ignored) {}
+        Invite inv = Invite.parse(text);
+        if (inv == null) {
+            toast("Tidak ada kode di clipboard");
+            return;
+        }
+        hostField.setText(inv.host);
+        if (inv.pin != null) {
+            pinField.setText(inv.pin);
+            toast("Kode dan PIN ditempel");
+        } else {
+            pinField.requestFocus();
+            toast("Kode ditempel");
+        }
+    }
+
+    // ---- recent hosts -----------------------------------------------
+
+    private java.util.List<String> recentHosts() {
+        java.util.List<String> out = new java.util.ArrayList<>();
+        for (String r : prefs.getString("recent", "").split("\n")) {
+            if (!r.trim().isEmpty()) out.add(r.trim());
+        }
+        return out;
+    }
+
+    private void saveRecent(java.util.List<String> list) {
+        prefs.edit().putString("recent", android.text.TextUtils.join("\n",
+                list.subList(0, Math.min(5, list.size())))).apply();
+    }
+
+    private void rememberRecent(String addr) {
+        java.util.List<String> l = recentHosts();
+        l.remove(addr);
+        l.add(0, addr);
+        saveRecent(l);
+    }
+
+    private void refreshRecent() {
+        if (recentRow == null) return;
+        recentRow.removeAllViews();
+        java.util.List<String> l = recentHosts();
+        int vis = l.isEmpty() ? View.GONE : View.VISIBLE;
+        recentLabel.setVisibility(vis);
+        recentScroll.setVisibility(vis);
+        for (String addr : l) {
+            TextView chip = new TextView(this);
+            chip.setText(addr);
+            chip.setTextSize(12);
+            chip.setTextColor(0xFFC9D4E0);
+            chip.setSingleLine(true);
+            chip.setPadding(dp(14), dp(8), dp(14), dp(8));
+            chip.setBackground(ripple(
+                    strokedPill(0xFF151D2B, 0xFF2A3648, 16), 16));
+            chip.setOnClickListener(v -> {
+                hostField.setText(addr);
+                pinField.requestFocus();
+            });
+            chip.setOnLongClickListener(v -> {
+                java.util.List<String> cur = recentHosts();
+                cur.remove(addr);
+                saveRecent(cur);
+                refreshRecent();
+                toast("Dihapus dari daftar");
+                return true;
+            });
+            recentRow.addView(chip, margin(0, dp(8), dp(8), 0));
+            // margin() is MATCH_PARENT wide; a chip must wrap.
+            chip.getLayoutParams().width =
+                    LinearLayout.LayoutParams.WRAP_CONTENT;
+        }
+    }
+
+    /** Settings row with a trailing switch. */
+    private LinearLayout switchRow(String title, String sub, boolean on,
+                                   java.util.function.Consumer<Boolean> cb) {
+        LinearLayout row = settingsRow(title, sub);
+        Toggle sw = new Toggle(this, on);
+        sw.setListener(c -> cb.accept(c));
+        row.addView(sw);
+        row.setOnClickListener(v -> sw.toggle());
+        return row;
+    }
+
+    /** Touch feedback clipped to the rounded shape of {@code bg}. */
+    private android.graphics.drawable.Drawable ripple(
+            android.graphics.drawable.Drawable bg, int rDp) {
+        return new android.graphics.drawable.RippleDrawable(
+                android.content.res.ColorStateList.valueOf(0x33FFFFFF),
+                bg, pill(0xFFFFFFFF, rDp));
     }
 
     private int dp(int v) {
@@ -785,7 +1112,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(android.view.Gravity.CENTER_VERTICAL);
-        row.setBackground(strokedPill(0xFF151D2B, 0xFF2A3648, 14));
+        row.setBackground(ripple(strokedPill(0xFF151D2B, 0xFF2A3648, 14), 14));
         row.setPadding(dp(16), dp(14), dp(16), dp(14));
         LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
@@ -1071,7 +1398,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     private void openPadEditor() {
         editorOpen = true;
         editorSnapshot = padOverlay.serialize();
-        settingsPanel.setVisibility(View.GONE);
+        settingsScroll.setVisibility(View.GONE);
         homeScroll.setVisibility(View.GONE);
         waveView.setVisibility(View.GONE);
         gearBtn.setVisibility(View.GONE);
@@ -1244,18 +1571,27 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
 
     private void startSession(String addr, String pin) {
         if (session != 0) return;
+        if (addr.isEmpty()) {
+            errView.setText("Isi kode atau alamat host dulu");
+            hostField.requestFocus();
+            return;
+        }
         errView.setText("");
+        android.view.inputmethod.InputMethodManager imm =
+                (android.view.inputmethod.InputMethodManager)
+                        getSystemService(INPUT_METHOD_SERVICE);
+        if (imm != null) imm.hideSoftInputFromWindow(root.getWindowToken(), 0);
         connectBtn.setEnabled(false);
-        connectBtn.setText("CONNECTING…");
+        connectBtn.setText("Menghubungkan…");
         final String idDir = getFilesDir().getAbsolutePath() + "/id";
         new Thread(() -> {
-            long h = PtNative.nativeConnect(idDir, addr, pin, deviceName());
+            long h = PtNative.nativeConnect(idDir, addr, pin, playerName());
             if (h == 0) {
                 handler.post(() -> {
                     errView.setText(
                             friendlyError(PtNative.nativeLastError()));
                     connectBtn.setEnabled(true);
-                    connectBtn.setText("CONNECT");
+                    connectBtn.setText(CONNECT_LABEL);
                 });
                 return;
             }
@@ -1265,10 +1601,14 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
             prefs.edit()
                     .putString("last_host", addr)
                     .apply();
+            rememberRecent(addr);
             handler.post(() -> {
+                refreshRecent();
+                getWindow().setSoftInputMode(android.view.WindowManager
+                        .LayoutParams.SOFT_INPUT_ADJUST_UNSPECIFIED);
                 if (editorOpen) closePadEditor(true);
                 dismissMenu();
-                settingsPanel.setVisibility(View.GONE);
+                settingsScroll.setVisibility(View.GONE);
                 gearBtn.setVisibility(View.GONE);
                 homeScroll.setVisibility(View.GONE);
                 waveView.setVisibility(View.GONE);
@@ -1279,7 +1619,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
             });
             startVideo(h);
             startAudio(h);
-            startClipboard(h);
+            if (clipSync) startClipboard(h);
             handler.post(statsTick);
         }).start();
     }
@@ -1300,6 +1640,8 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         lastClip = "";
         dismissMenu();
         handler.post(this::applyControls);
+        getWindow().setSoftInputMode(
+                android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_PAN);
         homeScroll.setVisibility(View.VISIBLE);
         waveView.setVisibility(View.VISIBLE);
         gearBtn.setVisibility(View.VISIBLE);
@@ -1307,7 +1649,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         stallTicks = 0;
         statusView.setVisibility(View.GONE);
         connectBtn.setEnabled(true);
-        connectBtn.setText("CONNECT");
+        connectBtn.setText(CONNECT_LABEL);
     }
 
     // ---- video -----------------------------------------------------
@@ -1702,8 +2044,8 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                     backDownOurs = true;
                     return true;
                 }
-                if (settingsPanel.getVisibility() == View.VISIBLE) {
-                    settingsPanel.setVisibility(View.GONE);
+                if (settingsScroll.getVisibility() == View.VISIBLE) {
+                    settingsScroll.setVisibility(View.GONE);
                     backDownOurs = true;
                     return true;
                 }

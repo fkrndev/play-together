@@ -52,6 +52,7 @@ impl HostState {
         allow_mouse: bool,
         allow_kbd: bool,
         allow_pad: bool,
+        allow_clipboard: bool,
         mute_app: Option<&str>,
         quality: Option<&str>,
     ) -> Result<()> {
@@ -63,7 +64,7 @@ impl HostState {
             *guard = None;
         }
         let exe = host_exe()?;
-        tracing::info!(exe = %exe.display(), allow_mouse, allow_kbd, allow_pad, "spawning host");
+        tracing::info!(exe = %exe.display(), allow_mouse, allow_kbd, allow_pad, allow_clipboard, "spawning host");
         // `--allow` defaults to both channels; pass it only when the
         // host unchecked a channel so args stay minimal.
         let mut argv = vec![
@@ -92,6 +93,9 @@ impl HostState {
             } else {
                 chans.join(",")
             });
+        }
+        if !allow_clipboard {
+            argv.push("--no-clipboard".to_string());
         }
         if let Some(app_name) = mute_app.filter(|s| !s.is_empty()) {
             argv.push("--exclude-audio".to_string());
