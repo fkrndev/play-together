@@ -13,5 +13,6 @@ pub mod server;
 
 pub use rendezvous::{
     DIRECT_TIMEOUT, Path, RvConn, client_connect, host_loop, local_candidates, punch,
+    usable_candidate, verify_host_id,
 };
 pub use server::{RelayConfig, Server};

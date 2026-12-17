@@ -16,6 +16,52 @@ pub const SHARD_PAYLOAD: usize = 1180;
 /// Maximum frames kept waiting for missing shards.
 const MAX_PENDING: usize = 32;
 
+/// Reed-Solomon over GF(2^8) holds at most 256 shards per block. Frames
+/// that fit (`k + m <= 255`) use one block; bigger ones (large keyframes)
+/// are split into groups of at most [`GROUP_DATA`] data shards, each with
+/// its own parity, so even a 1 MB IDR keeps FEC protection.
+const SINGLE_BLOCK_MAX: usize = 255;
+const GROUP_DATA: usize = 128;
+/// Largest shard count a receiver accepts for one frame (defends the
+/// reassembler's allocation against a hostile header).
+const MAX_SHARDS: usize = 8192;
+
+/// One RS block: data shards `[ds, ds+dl)` and the `pl` parity shards
+/// stored at `[ps, ps+pl)` within the parity region.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Group {
+    ds: usize,
+    dl: usize,
+    ps: usize,
+    pl: usize,
+}
+
+/// Deterministic block layout for a frame with `k` data and `m` parity
+/// shards — computed identically by sender and receiver.
+fn layout(k: usize, m: usize) -> Vec<Group> {
+    if k + m <= SINGLE_BLOCK_MAX {
+        return vec![Group {
+            ds: 0,
+            dl: k,
+            ps: 0,
+            pl: m,
+        }];
+    }
+    let g = k.div_ceil(GROUP_DATA).max(1);
+    let per = k.div_ceil(g);
+    let (mut ds, mut ps) = (0, 0);
+    (0..g)
+        .map(|i| {
+            let dl = per.min(k - ds);
+            let pl = m / g + usize::from(i < m % g);
+            let grp = Group { ds, dl, ps, pl };
+            ds += dl;
+            ps += pl;
+            grp
+        })
+        .collect()
+}
+
 /// Splits encoded access units into [`VideoShard`] datagrams.
 pub struct Sharder {
     frame_seq: u32,
@@ -67,14 +113,10 @@ impl Sharder {
 
         let payload = payload.max(1);
         let seq = self.frame_seq;
-        self.frame_seq += 1;
-        let k = au.len().div_ceil(payload).max(1) as u16;
-        let m = if parity_pct == 0 || k > 254 {
-            // GF(2^8) caps k + m at 256; oversize AUs go without parity.
-            0
-        } else {
-            ((k as u32 * parity_pct as u32).div_ceil(100)).clamp(1, 255 - k as u32) as u16
-        };
+        self.frame_seq = self.frame_seq.wrapping_add(1);
+        let k_total = au.len().div_ceil(payload).max(1);
+        let k = k_total.min(u16::MAX as usize) as u16;
+        let m = parity_shards(k as usize, parity_pct);
         let mut flags = 0u8;
         if keyframe {
             flags |= VideoShard::FLAG_KEYFRAME;
@@ -92,7 +134,7 @@ impl Sharder {
                     shard_count: k + m,
                     data_shards: k,
                     flags,
-                    data: au[s..e].to_vec(),
+                    data: au[s.min(e)..e].to_vec(),
                 }
             })
             .collect();
@@ -101,38 +143,59 @@ impl Sharder {
             // RS blocks are `[u16 len][payload][zero-pad]`, size
             // `payload + 2` — uniform across the frame.
             let block = payload + 2;
-            let mut all: Vec<Vec<u8>> = (0..k as usize)
-                .map(|i| {
-                    let d = &shards[i].data;
-                    let mut b = vec![0u8; block];
-                    b[0] = (d.len() >> 8) as u8;
-                    b[1] = d.len() as u8;
-                    b[2..2 + d.len()].copy_from_slice(d);
-                    b
-                })
-                .collect();
-            for _ in 0..m {
-                all.push(vec![0u8; block]);
-            }
-            ReedSolomon::new(k as usize, m as usize)
-                .expect("k + m <= 256")
-                .encode(&mut all)
-                .expect("parity encode");
-            for (j, p) in all[k as usize..].iter().enumerate() {
-                shards.push(VideoShard {
-                    stream: 0,
-                    frame_seq: seq,
-                    pts_us,
-                    shard_idx: k + j as u16,
-                    shard_count: k + m,
-                    data_shards: k,
-                    flags: flags | VideoShard::FLAG_PARITY,
-                    data: p.clone(),
-                });
+            for grp in layout(k as usize, m as usize) {
+                if grp.pl == 0 {
+                    continue;
+                }
+                let mut all: Vec<Vec<u8>> = (grp.ds..grp.ds + grp.dl)
+                    .map(|i| {
+                        let d = &shards[i].data;
+                        let mut b = vec![0u8; block];
+                        b[0] = (d.len() >> 8) as u8;
+                        b[1] = d.len() as u8;
+                        b[2..2 + d.len()].copy_from_slice(d);
+                        b
+                    })
+                    .collect();
+                for _ in 0..grp.pl {
+                    all.push(vec![0u8; block]);
+                }
+                ReedSolomon::new(grp.dl, grp.pl)
+                    .expect("group fits GF(2^8)")
+                    .encode(&mut all)
+                    .expect("parity encode");
+                for (j, p) in all[grp.dl..].iter().enumerate() {
+                    shards.push(VideoShard {
+                        stream: 0,
+                        frame_seq: seq,
+                        pts_us,
+                        shard_idx: k + (grp.ps + j) as u16,
+                        shard_count: k + m,
+                        data_shards: k,
+                        flags: flags | VideoShard::FLAG_PARITY,
+                        data: p.clone(),
+                    });
+                }
             }
         }
         shards
     }
+}
+
+/// Parity shard count for `k` data shards at `pct` percent (rounded up,
+/// min 1 when nonzero). Single-block frames are capped by the field size;
+/// larger frames get at least one parity shard per group.
+fn parity_shards(k: usize, pct: u8) -> u16 {
+    if pct == 0 {
+        return 0;
+    }
+    let want = (k * pct as usize).div_ceil(100).max(1);
+    let m = if k + 1 <= SINGLE_BLOCK_MAX {
+        want.clamp(1, SINGLE_BLOCK_MAX - k)
+    } else {
+        want.min(k).max(k.div_ceil(GROUP_DATA))
+    };
+    if k + m > u16::MAX as usize { 0 } else { m as u16 }
 }
 
 /// One reassembled access unit.
@@ -157,8 +220,8 @@ struct PartialFrame {
 
 impl PartialFrame {
     /// Concatenate all data shards when none are missing, or rebuild
-    /// them via Reed-Solomon from whatever mix of `data_shards` shards
-    /// arrived (data + parity). `None` = not recoverable yet.
+    /// them via Reed-Solomon from whatever mix of shards arrived (each
+    /// RS group needs `dl` of its `dl + pl`). `None` = not recoverable yet.
     fn assemble(&self) -> Option<Vec<u8>> {
         let k = self.data_shards as usize;
         if (0..k).all(|i| self.shards[i].is_some()) {
@@ -182,29 +245,61 @@ impl PartialFrame {
             return None;
         }
         let m = self.shards.len() - k;
-        let rs = reed_solomon_erasure::galois_8::ReedSolomon::new(k, m).ok()?;
-        let mut slots: Vec<Option<Vec<u8>>> = Vec::with_capacity(k + m);
-        for d in &self.shards[..k] {
-            slots.push(d.as_ref().map(|d| {
-                let mut b = vec![0u8; block];
-                b[0] = (d.len() >> 8) as u8;
-                b[1] = d.len() as u8;
-                b[2..2 + d.len()].copy_from_slice(d);
-                b
-            }));
-        }
-        for p in &self.shards[k..] {
-            slots.push(p.clone());
-        }
-        rs.reconstruct(&mut slots).ok()?;
-        let mut data = Vec::new();
-        for s in &slots[..k] {
-            let b = s.as_ref()?;
-            let len = ((b[0] as usize) << 8) | b[1] as usize;
-            if len > block - 2 {
+        let groups = layout(k, m);
+        // Cheap viability check first: every RS group needs `dl` of its
+        // shards, otherwise a (costly) reconstruct of the others is wasted
+        // on a frame that still can't complete.
+        for grp in &groups {
+            let present = self.shards[grp.ds..grp.ds + grp.dl]
+                .iter()
+                .chain(&self.shards[k + grp.ps..k + grp.ps + grp.pl])
+                .filter(|s| s.is_some())
+                .count();
+            if present < grp.dl {
                 return None;
             }
-            data.extend_from_slice(&b[2..2 + len]);
+        }
+        let mut data_out: Vec<Option<Vec<u8>>> = self.shards[..k].to_vec();
+        for grp in groups {
+            let have = data_out[grp.ds..grp.ds + grp.dl]
+                .iter()
+                .filter(|d| d.is_some())
+                .count();
+            if have == grp.dl {
+                continue;
+            }
+            if grp.pl == 0 {
+                return None;
+            }
+            let rs = reed_solomon_erasure::galois_8::ReedSolomon::new(grp.dl, grp.pl).ok()?;
+            let mut slots: Vec<Option<Vec<u8>>> = Vec::with_capacity(grp.dl + grp.pl);
+            for d in &data_out[grp.ds..grp.ds + grp.dl] {
+                slots.push(d.as_ref().map(|d| {
+                    let mut b = vec![0u8; block];
+                    b[0] = (d.len() >> 8) as u8;
+                    b[1] = d.len() as u8;
+                    b[2..2 + d.len()].copy_from_slice(d);
+                    b
+                }));
+            }
+            for p in &self.shards[k + grp.ps..k + grp.ps + grp.pl] {
+                slots.push(p.clone());
+            }
+            rs.reconstruct(&mut slots).ok()?;
+            for (j, s) in slots[..grp.dl].iter().enumerate() {
+                if data_out[grp.ds + j].is_none() {
+                    let b = s.as_ref()?;
+                    let len = ((b[0] as usize) << 8) | b[1] as usize;
+                    if len > block - 2 {
+                        return None;
+                    }
+                    data_out[grp.ds + j] = Some(b[2..2 + len].to_vec());
+                }
+            }
+        }
+        let mut data = Vec::new();
+        for d in &data_out {
+            data.extend_from_slice(d.as_ref()?);
         }
         Some(data)
     }
@@ -387,10 +482,33 @@ impl Reassembler {
         if self.done.contains(&shard.frame_seq) {
             return None;
         }
+        // Reject malformed headers before they size any allocation.
+        let (k, n, idx) = (
+            shard.data_shards as usize,
+            shard.shard_count as usize,
+            shard.shard_idx as usize,
+        );
+        if k == 0
+            || n < k
+            || n > MAX_SHARDS
+            || idx >= n
+            || shard.is_parity() != (idx >= k)
+            || shard.data.len() > u16::MAX as usize - 2
+        {
+            return None;
+        }
+        if let Some(e) = self.pending.get(&shard.frame_seq)
+            && (e.data_shards as usize != k || e.shards.len() != n)
+        {
+            return None; // contradicts the frame's first shard
+        }
         if self.pending.len() >= MAX_PENDING && !self.pending.contains_key(&shard.frame_seq) {
-            // Drop the oldest pending frame — it is unrecoverable.
+            // Drop the oldest pending frame — it is unrecoverable. Its
+            // seq goes into `done` so a late resend can't resurrect it
+            // as a never-completing zombie.
             if let Some(seq) = self.pending.keys().min().copied() {
                 self.pending.remove(&seq);
+                self.done.push_back(seq);
             }
         }
         let entry = self
@@ -404,8 +522,7 @@ impl Reassembler {
                 got: 0,
                 first_seen: std::time::Instant::now(),
             });
-        let idx = shard.shard_idx as usize;
-        if idx >= entry.shards.len() || entry.shards[idx].is_some() {
+        if entry.shards[idx].is_some() {
             return None;
         }
         entry.shards[idx] = Some(shard.data);
@@ -417,6 +534,9 @@ impl Reassembler {
             self.done.push_back(shard.frame_seq);
             while self.done.len() > 512 {
                 self.done.pop_front();
+            }
+            if data.is_empty() {
+                return None; // an encoder never emits an empty AU
             }
             return Some(AssembledAu {
                 frame_seq: shard.frame_seq,
@@ -619,6 +739,53 @@ mod tests {
             out = r.push(sh).or(out);
         }
         assert_eq!(out.unwrap().data, au);
+    }
+
+    #[test]
+    fn large_keyframe_keeps_parity_and_recovers() {
+        let mut s = Sharder::new();
+        let au: Vec<u8> = (0..SHARD_PAYLOAD * 300 - 5).map(|i| (i * 13) as u8).collect();
+        let shards = s.fragment_fec(0, true, &au, SHARD_PAYLOAD, 50);
+        let k = 300;
+        let parity = shards.iter().filter(|x| x.is_parity()).count();
+        assert!(parity >= 3, "large keyframe must carry parity, got {parity}");
+        assert_eq!(shards.len(), k + parity);
+        // Lose a spread of data shards (a few per group).
+        let lost = [0usize, 1, 2, 130, 131, 260, 299];
+        let mut r = Reassembler::new();
+        let mut out = None;
+        for (i, sh) in shards.iter().enumerate() {
+            if lost.contains(&i) {
+                continue;
+            }
+            out = r.push(sh.clone()).or(out);
+        }
+        assert_eq!(out.expect("recovered").data, au);
+    }
+
+    #[test]
+    fn malformed_headers_are_ignored() {
+        let mut r = Reassembler::new();
+        let base = VideoShard {
+            stream: 0,
+            frame_seq: 9,
+            pts_us: 0,
+            shard_idx: 0,
+            shard_count: 1,
+            data_shards: 1,
+            flags: 0,
+            data: vec![1],
+        };
+        let mut bad = base.clone();
+        bad.data_shards = 0;
+        assert!(r.push(bad).is_none());
+        let mut bad = base.clone();
+        bad.shard_count = u16::MAX;
+        assert!(r.push(bad).is_none());
+        let mut bad = base.clone();
+        bad.flags = VideoShard::FLAG_PARITY; // parity flag on a data index
+        assert!(r.push(bad).is_none());
+        assert!(r.push(base).is_some());
     }
 
     #[test]

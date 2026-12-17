@@ -538,7 +538,9 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         hostField = field("Kode 8 huruf dari teman");
         hostField.setText(prefs.getString("last_host", "10.0.2.2:9777"));
         pinField = field("Pin 4 angka");
-        pinField.setText(prefs.getString("last_pin", ""));
+        // The PIN is a one-time pairing secret: never persisted. Drop any
+        // copy an older build stored.
+        prefs.edit().remove("last_pin").apply();
 
         if (land) {
             // Landscape: host + pin side by side to save vertical space.
@@ -1234,6 +1236,12 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
             PtNative.nativeWheel(session, 0, notches * 120);
     }
 
+    /** Name shown in the host's player roster. */
+    private static String deviceName() {
+        String m = android.os.Build.MODEL;
+        return (m == null || m.trim().isEmpty()) ? "android" : m.trim();
+    }
+
     private void startSession(String addr, String pin) {
         if (session != 0) return;
         errView.setText("");
@@ -1241,7 +1249,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         connectBtn.setText("CONNECTING…");
         final String idDir = getFilesDir().getAbsolutePath() + "/id";
         new Thread(() -> {
-            long h = PtNative.nativeConnect(idDir, addr, pin);
+            long h = PtNative.nativeConnect(idDir, addr, pin, deviceName());
             if (h == 0) {
                 handler.post(() -> {
                     errView.setText(
@@ -1256,7 +1264,6 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
             grants = PtNative.nativeGrants(h); // may upgrade once msg lands
             prefs.edit()
                     .putString("last_host", addr)
-                    .putString("last_pin", pin)
                     .apply();
             handler.post(() -> {
                 if (editorOpen) closePadEditor(true);
@@ -1305,6 +1312,10 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
 
     // ---- video -----------------------------------------------------
 
+    /** Upper bound for one access unit fed to the decoder. */
+    private static final int MAX_AU_BYTES = 4 * 1024 * 1024;
+    private long lastIdrAsk = 0;
+
     private void startVideo(long h) {
         videoThread = new Thread(() -> {
             MediaCodec codec = null;
@@ -1313,13 +1324,17 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                 // Wait for the host's codec announce (≤3 s), then pick
                 // the matching decoder mime — h264 by default.
                 int vc = -1;
-                for (int i = 0; i < 150 && vc < 0 && running; i++) {
+                // The host announces within ~5 s of a join.
+                for (int i = 0; i < 300 && vc < 0 && running; i++) {
                     vc = PtNative.nativeCodec(h);
                     if (vc < 0) Thread.sleep(20);
                 }
                 String mime = vc == 1 ? "video/hevc" : "video/avc";
                 codec = MediaCodec.createDecoderByType(mime);
                 MediaFormat fmt = MediaFormat.createVideoFormat(mime, 1280, 720);
+                // The default input buffer is sized for 720p; a high-bitrate
+                // keyframe is larger and would overflow it.
+                fmt.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, MAX_AU_BYTES);
                 codec.configure(fmt, surface, null, 0);
                 codec.start();
                 MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
@@ -1332,11 +1347,26 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                         continue;
                     }
                     int idx = codec.dequeueInputBuffer(10000);
+                    boolean queued = false;
                     if (idx >= 0) {
                         ByteBuffer buf = codec.getInputBuffer(idx);
                         buf.clear();
-                        buf.put(au);
-                        codec.queueInputBuffer(idx, 0, au.length, pts += 33333, 0);
+                        if (au.length <= buf.capacity()) {
+                            buf.put(au);
+                            codec.queueInputBuffer(idx, 0, au.length, pts += 33333, 0);
+                            queued = true;
+                        } else {
+                            codec.queueInputBuffer(idx, 0, 0, 0, 0);
+                        }
+                    }
+                    if (!queued) {
+                        // A dropped AU is a hole in the reference chain:
+                        // ask for a fresh keyframe (rate-limited).
+                        long now = android.os.SystemClock.elapsedRealtime();
+                        if (now - lastIdrAsk > 500) {
+                            lastIdrAsk = now;
+                            PtNative.nativeRequestIdr(h);
+                        }
                     }
                     for (;;) {
                         int out = codec.dequeueOutputBuffer(info, 0);

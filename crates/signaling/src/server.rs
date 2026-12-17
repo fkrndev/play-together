@@ -22,6 +22,30 @@ use tokio::sync::mpsc;
 
 use crate::framed::{FramedRecv, FramedSend};
 use crate::relay::relay;
+use crate::rendezvous::{MAX_CANDIDATES, usable_candidate};
+
+/// Hosts registered at once / introductions waiting for a relay request.
+const MAX_HOSTS: usize = 20_000;
+const MAX_INTROS: usize = 50_000;
+/// Per-IP lookups allowed in one window (a legit join needs one).
+const LOOKUPS_PER_WINDOW: u32 = 20;
+const LOOKUP_WINDOW: Duration = Duration::from_secs(60);
+
+/// Keeps only well-formed unicast candidates, at most [`MAX_CANDIDATES`]:
+/// peers forward these strings to each other and punch them, so they must
+/// not become a way to aim packets at arbitrary things.
+fn sanitize_locals(locals: Vec<String>) -> Vec<String> {
+    locals
+        .into_iter()
+        .filter(|l| l.parse::<SocketAddr>().is_ok_and(|a| usable_candidate(&a)))
+        .take(MAX_CANDIDATES)
+        .collect()
+}
+
+/// Random port in `[min, max]`; `None` for an empty range.
+fn random_port(min: u16, max: u16) -> Option<u16> {
+    (max >= min).then(|| min + (rand::random::<u32>() % (max as u32 - min as u32 + 1)) as u16)
+}
 
 /// Relay allocation limits (CLI-configured by the server binary).
 #[derive(Clone)]
@@ -65,6 +89,8 @@ struct Host {
     tx: mpsc::UnboundedSender<RvMsg>,
     observed: SocketAddr,
     locals: Vec<String>,
+    /// Fingerprint of the certificate that registered this id.
+    fp: pt_security::Fingerprint,
 }
 
 /// A pending introduction, so either side can ask for a relay by token.
@@ -80,6 +106,8 @@ struct State {
     hosts: HashMap<String, Host>,
     intros: HashMap<[u8; TOKEN_LEN], Intro>,
     relays: usize,
+    /// Recent lookups per client IP: (window start, count).
+    lookups: HashMap<IpAddr, (Instant, u32)>,
 }
 
 /// Shared rendezvous-server state. Cheap to clone.
@@ -109,6 +137,7 @@ impl Server {
                 st.intros.retain(|_, i| {
                     i.created.elapsed() < Duration::from_secs(120) || i.relay.is_some()
                 });
+                st.lookups.retain(|_, (t, _)| t.elapsed() < LOOKUP_WINDOW);
             }
         });
     }
@@ -133,7 +162,9 @@ impl Server {
         let mut nonce = [0u8; 32];
         rand::thread_rng().fill_bytes(&mut nonce);
         let _ = out_tx.send(RvMsg::Challenge { nonce });
-        let mut registered: Option<String> = None;
+        // One connection may register several ids; every one is dropped
+        // when the connection goes.
+        let mut registered: Vec<String> = Vec::new();
 
         let result: Result<()> = async {
             while let Some(body) = rx.recv_raw().await? {
@@ -150,25 +181,52 @@ impl Server {
                     } => {
                         let mut msg = REGISTER_CONTEXT.to_vec();
                         msg.extend_from_slice(&nonce);
-                        if host_id(&fingerprint(&cert_der)) != hid
-                            || !verify(&cert_der, &msg, &signature)
-                        {
+                        let fp = fingerprint(&cert_der);
+                        if host_id(&fp) != hid || !verify(&cert_der, &msg, &signature) {
                             let _ = out_tx.send(RvMsg::Error {
                                 code: rv_error::BAD_SIGNATURE,
                                 text: "the host ID doesn't match its key".into(),
                             });
                             bail!("bad registration for {hid}");
                         }
+                        {
+                            let mut st = self.state.lock().expect("lock");
+                            // A live registration under this id by a
+                            // different certificate is a collision or a
+                            // takeover attempt: first holder wins.
+                            if let Some(h) = st.hosts.get(&hid)
+                                && h.fp != fp
+                                && !h.tx.is_closed()
+                            {
+                                drop(st);
+                                let _ = out_tx.send(RvMsg::Error {
+                                    code: rv_error::BAD_SIGNATURE,
+                                    text: "this host ID is already registered".into(),
+                                });
+                                bail!("host id {hid} already registered by another key");
+                            }
+                            if st.hosts.len() >= MAX_HOSTS && !st.hosts.contains_key(&hid) {
+                                drop(st);
+                                let _ = out_tx.send(RvMsg::Error {
+                                    code: rv_error::NO_RELAY_CAPACITY,
+                                    text: "the rendezvous server is full".into(),
+                                });
+                                bail!("host table full");
+                            }
+                            st.hosts.insert(
+                                hid.clone(),
+                                Host {
+                                    tx: out_tx.clone(),
+                                    observed,
+                                    locals: sanitize_locals(locals),
+                                    fp,
+                                },
+                            );
+                        }
                         tracing::info!(host = %hid, %observed, "host registered");
-                        self.state.lock().expect("lock").hosts.insert(
-                            hid.clone(),
-                            Host {
-                                tx: out_tx.clone(),
-                                observed,
-                                locals,
-                            },
-                        );
-                        registered = Some(hid);
+                        if !registered.contains(&hid) {
+                            registered.push(hid);
+                        }
                         let _ = out_tx.send(RvMsg::Registered {
                             observed: observed.to_string(),
                         });
@@ -178,7 +236,30 @@ impl Server {
                         locals,
                     } => {
                         let mut st = self.state.lock().expect("lock");
-                        let Some(h) = st.hosts.get(&hid) else {
+                        // Throttle lookups per client IP: they ping the
+                        // host and reveal its addresses.
+                        let now = Instant::now();
+                        let slot = st.lookups.entry(observed.ip()).or_insert((now, 0));
+                        if slot.0.elapsed() >= LOOKUP_WINDOW {
+                            *slot = (now, 0);
+                        }
+                        slot.1 += 1;
+                        if slot.1 > LOOKUPS_PER_WINDOW {
+                            let _ = out_tx.send(RvMsg::Error {
+                                code: rv_error::UNKNOWN_HOST,
+                                text: "too many lookups, slow down".into(),
+                            });
+                            continue;
+                        }
+                        if st.intros.len() >= MAX_INTROS {
+                            let _ = out_tx.send(RvMsg::Error {
+                                code: rv_error::NO_RELAY_CAPACITY,
+                                text: "the rendezvous server is busy".into(),
+                            });
+                            continue;
+                        }
+                        let locals = sanitize_locals(locals);
+                        let Some(h) = st.hosts.get(&hid).filter(|h| !h.tx.is_closed()) else {
                             let _ = out_tx.send(RvMsg::Error {
                                 code: rv_error::UNKNOWN_HOST,
                                 text: "the host isn't registered on this rendezvous server".into(),
@@ -230,7 +311,7 @@ impl Server {
         }
         .await;
 
-        if let Some(hid) = registered {
+        for hid in registered {
             let mut st = self.state.lock().expect("lock");
             // Only remove our own entry (the host may have re-registered).
             if st
@@ -250,24 +331,12 @@ impl Server {
     /// With `relay_node` configured the allocation is delegated to the
     /// dedicated relay server and only its address is announced here.
     async fn allocate_relay(&self, token: [u8; TOKEN_LEN]) -> Result<SocketAddr> {
-        if self.cfg.relay_node.is_some() {
-            let public = self.delegate_relay(token).await?;
-            let m = RvMsg::RelayAllocated {
-                token,
-                relay_addr: public.to_string(),
-            };
-            let mut st = self.state.lock().expect("lock");
-            let intro = st.intros.get_mut(&token).context("session expired")?;
-            intro.relay = Some(public);
-            let _ = intro.host_tx.send(m.clone());
-            let _ = intro.client_tx.send(m);
-            return Ok(public);
-        }
+        // Already allocated (a repeat request, or a delegation that
+        // finished first): repeat the answer instead of opening another.
         {
             let st = self.state.lock().expect("lock");
             let intro = st.intros.get(&token).context("unknown session token")?;
             if let Some(addr) = intro.relay {
-                // Already allocated (both sides asked): repeat the answer.
                 let m = RvMsg::RelayAllocated {
                     token,
                     relay_addr: addr.to_string(),
@@ -276,6 +345,23 @@ impl Server {
                 let _ = intro.client_tx.send(m);
                 return Ok(addr);
             }
+        }
+        if self.cfg.relay_node.is_some() {
+            let public = self.delegate_relay(token).await?;
+            let mut st = self.state.lock().expect("lock");
+            let intro = st.intros.get_mut(&token).context("session expired")?;
+            // A concurrent request may have won while we were away.
+            let public = *intro.relay.get_or_insert(public);
+            let m = RvMsg::RelayAllocated {
+                token,
+                relay_addr: public.to_string(),
+            };
+            let _ = intro.host_tx.send(m.clone());
+            let _ = intro.client_tx.send(m);
+            return Ok(public);
+        }
+        {
+            let st = self.state.lock().expect("lock");
             if st.relays >= self.cfg.max_relays {
                 bail!("the relay is full");
             }
@@ -283,8 +369,8 @@ impl Server {
         let ip = self.cfg.public_ip.unwrap_or(self.cfg.listen_ip);
         let mut sock = None;
         for _ in 0..50 {
-            let port = rand::random::<u16>() % (self.cfg.port_max - self.cfg.port_min + 1)
-                + self.cfg.port_min;
+            let port = random_port(self.cfg.port_min, self.cfg.port_max)
+                .context("the relay port range is empty")?;
             // Bound to the public address: on a multi-homed server, a socket
             // on 0.0.0.0 may answer from another address, which NATs drop.
             if let Ok(s) = UdpSocket::bind(SocketAddr::new(ip, port)).await {
@@ -301,6 +387,17 @@ impl Server {
         {
             let mut st = self.state.lock().expect("lock");
             let intro = st.intros.get_mut(&token).context("session expired")?;
+            if let Some(addr) = intro.relay {
+                // Lost a race with a concurrent request: drop our socket
+                // and reuse the winner's relay.
+                let m = RvMsg::RelayAllocated {
+                    token,
+                    relay_addr: addr.to_string(),
+                };
+                let _ = intro.host_tx.send(m.clone());
+                let _ = intro.client_tx.send(m);
+                return Ok(addr);
+            }
             intro.relay = Some(public);
             let _ = intro.host_tx.send(m.clone());
             let _ = intro.client_tx.send(m);

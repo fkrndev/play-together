@@ -94,7 +94,13 @@
   }
 
   function newPin() {
-    return String(Math.floor(1000 + Math.random() * 9000));
+    // CSPRNG, rejection-sampled so every PIN is equally likely.
+    const buf = new Uint32Array(1);
+    const limit = 0x100000000 - (0x100000000 % 9000);
+    do {
+      crypto.getRandomValues(buf);
+    } while (buf[0] >= limit);
+    return String(1000 + (buf[0] % 9000));
   }
 
   onMount(async () => {

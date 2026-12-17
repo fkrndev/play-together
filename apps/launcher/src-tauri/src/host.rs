@@ -72,8 +72,6 @@ impl HostState {
             "dxgi".to_string(),
             "--signaling".to_string(),
             signaling.to_string(),
-            "--pin".to_string(),
-            pin.to_string(),
             "--name".to_string(),
             name.to_string(),
         ];
@@ -115,6 +113,9 @@ impl HostState {
             argv.push(f.to_string());
         }
         let mut cmd = Command::new(&exe);
+        // The PIN rides in the environment, not argv: command lines are
+        // readable by every process on the machine.
+        cmd.env("PT_PIN", pin);
         cmd.args(&argv)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -127,7 +128,16 @@ impl HostState {
         let mut child = cmd
             .spawn()
             .with_context(|| format!("spawn {}", exe.display()))?;
-        let job = Job::create_assign(child.id())?;
+        let job = match Job::create_assign(child.id()) {
+            Ok(j) => j,
+            Err(e) => {
+                // Without its kill-on-close job the host could outlive the
+                // launcher; don't leave it running.
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(e);
+            }
+        };
 
         // pt-host logs via tracing (stdout); read both pipes into one
         // channel so the announcement line is found either way.

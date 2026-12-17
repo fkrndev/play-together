@@ -12,6 +12,10 @@ pub const MAX_PLAYERS: u8 = 4;
 #[derive(Default)]
 pub struct Roster {
     players: Vec<PlayerSlot>,
+    /// device_fp → id of the live session that currently owns the slot.
+    /// A device that reconnects takes ownership; the stale session's later
+    /// `leave_session` must not evict it.
+    owners: std::collections::HashMap<String, u64>,
 }
 
 impl Roster {
@@ -46,7 +50,24 @@ impl Roster {
     /// Removes a device; its slot becomes claimable again.
     pub fn leave(&mut self, device_fp: &str) -> Option<u8> {
         let at = self.players.iter().position(|p| p.device_fp == device_fp)?;
+        self.owners.remove(device_fp);
         Some(self.players.remove(at).slot)
+    }
+
+    /// Like [`join`](Self::join), recording `session` as the slot's owner.
+    pub fn join_session(&mut self, device_fp: &str, name: &str, session: u64) -> Option<u8> {
+        let slot = self.join(device_fp, name)?;
+        self.owners.insert(device_fp.to_owned(), session);
+        Some(slot)
+    }
+
+    /// Like [`leave`](Self::leave), but only when `session` still owns the
+    /// slot (a reconnect from the same device has taken it over otherwise).
+    pub fn leave_session(&mut self, device_fp: &str, session: u64) -> Option<u8> {
+        if self.owners.get(device_fp).is_some_and(|o| *o != session) {
+            return None;
+        }
+        self.leave(device_fp)
     }
 
     /// Wire form for `Msg::PlayerRoster`.
@@ -70,6 +91,18 @@ mod tests {
         assert_eq!(r.leave("ani"), Some(1));
         // Freed slot is reused.
         assert_eq!(r.join("cici", "Cici"), Some(1));
+    }
+
+    #[test]
+    fn stale_session_does_not_evict_reconnect() {
+        let mut r = Roster::new();
+        assert_eq!(r.join_session("ani", "Ani", 1), Some(0));
+        // Same device reconnects on session 2 before session 1 is reaped.
+        assert_eq!(r.join_session("ani", "Ani", 2), Some(0));
+        assert_eq!(r.leave_session("ani", 1), None);
+        assert_eq!(r.slot_of("ani"), Some(0));
+        assert_eq!(r.leave_session("ani", 2), Some(0));
+        assert_eq!(r.slot_of("ani"), None);
     }
 
     #[test]

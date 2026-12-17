@@ -80,9 +80,10 @@ impl ClientCertVerifier for AnyCert {
     }
 
     fn client_auth_mandatory(&self) -> bool {
-        // Native clients always present their identity; the session layer
-        // refuses a connection without one.
-        false
+        // Every peer (client, host, relay broker) presents its identity;
+        // a connection without a certificate has no fingerprint to trust
+        // or pair, so refuse it at the handshake.
+        true
     }
 
     fn root_hint_subjects(&self) -> &[rustls::DistinguishedName] {

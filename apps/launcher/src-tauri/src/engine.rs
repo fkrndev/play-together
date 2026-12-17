@@ -108,7 +108,15 @@ fn spawn_engine(app: &AppHandle) -> Result<Engine> {
         .spawn()
         .with_context(|| format!("spawn {}", exe.display()))?;
 
-    let job = Job::create_assign(child.id())?;
+    let mut child = child;
+    let job = match Job::create_assign(child.id()) {
+        Ok(j) => j,
+        Err(e) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(e);
+        }
+    };
 
     // Let the engine's render window take foreground despite the launcher
     // being the foreground process (Windows focus restrictions).

@@ -61,7 +61,15 @@ async fn main() -> Result<()> {
         .identity_dir
         .unwrap_or_else(|| default_dir("signaling-server"));
     let id = Identity::load_or_create(&dir, "server")?;
-    tracing::info!(host_id = %id.host_id(), "server identity");
+    tracing::info!(
+        host_id = %id.host_id(),
+        fingerprint = %pt_security::hex(&id.fingerprint),
+        "server identity"
+    );
+    anyhow::ensure!(
+        args.relay_port_min <= args.relay_port_max,
+        "--relay-port-min must not exceed --relay-port-max"
+    );
 
     let cfg = RelayConfig {
         public_ip: args.public_ip,

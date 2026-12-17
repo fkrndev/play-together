@@ -90,7 +90,7 @@ struct Stats {
     info: Option<String>,
     /// `SessionStart::codec` (0=h264, 1=hevc); -1 until it arrives.
     codec: i64,
-    /// `InputGrants` bitmask (bit0 = kbd, bit1 = pad). Defaults to both —
+    /// `InputGrants` bitmask (bit0 = mouse, bit1 = kbd, bit2 = pad). Defaults to all —
     /// older hosts never send the message.
     grants: i64,
     /// Smoothed RTT from the QUIC connection, refreshed by the drive loop.
@@ -172,10 +172,24 @@ pub extern "system" fn Java_dev_playtogether_PtNative_nativeConnect(
     dir: JString,
     addr: JString,
     pin: JString,
+    name: JString,
 ) -> jlong {
     let dir_s = jstr(&mut env, &dir);
     let addr_s = jstr(&mut env, &addr).trim().to_string();
     let pin_s = jstr(&mut env, &pin);
+    // Roster display name; bounded so it can't bloat every broadcast.
+    let name_s: String = jstr(&mut env, &name).chars().take(32).collect();
+    let name_s = if name_s.trim().is_empty() {
+        "android".to_string()
+    } else {
+        name_s
+    };
+    // Where trusted-host pins live: next to the identity.
+    let pin_dir = std::path::PathBuf::from(if dir_s.is_empty() {
+        std::env::var("PT_IDENTITY_DIR").unwrap_or_else(|_| "/data/local/tmp/pt".into())
+    } else {
+        dir_s.clone()
+    });
     if !dir_s.is_empty() {
         unsafe { std::env::set_var("PT_IDENTITY_DIR", dir_s) };
     }
@@ -193,9 +207,12 @@ pub extern "system" fn Java_dev_playtogether_PtNative_nativeConnect(
             // anything else is a share code that rendezvouses only
             // through the built-in server. Old `pt-…@…`/dashed codes
             // are trimmed back to the bare 8-char id.
-            let conn = if addr_s.contains(':') {
+            let (conn, pin_key) = if addr_s.contains(':') {
                 let remote = resolve(&addr_s).await?;
-                Connection::new(ep.connect(remote, "play-together")?.await?)
+                (
+                    Connection::new(ep.connect(remote, "play-together")?.await?),
+                    format!("direct@{remote}"),
+                )
             } else {
                 let norm = addr_s.to_lowercase();
                 let host_id: String = norm
@@ -211,12 +228,20 @@ pub extern "system" fn Java_dev_playtogether_PtNative_nativeConnect(
                     pt_signaling::client_connect(&ep, &raw, srv, id, &host_id, false)
                         .await?;
                 tracing::info!(?path, "reached host via rendezvous");
-                Connection::new(qc)
+                // `client_connect` already checked the certificate hashes
+                // to this code.
+                (Connection::new(qc), host_id)
             };
+            // The certificate must stay the one this key was first seen
+            // with (a 40-bit code alone can be ground by an impersonator).
+            let host_fp = conn
+                .peer_fingerprint()
+                .context("host presented no certificate")?;
+            pt_security::known_hosts::check_or_pin(&pin_dir, &pin_key, &host_fp)?;
             let control = conn.open_control().await?;
             let session = pt_session::ClientSession::new(Arc::new(control));
             let ack = session
-                .hello(&pt_security::hex(&id.fingerprint), "android", true)
+                .hello(&pt_security::hex(&id.fingerprint), &name_s, true)
                 .await?;
             if ack.need_pin {
                 anyhow::ensure!(!pin_s.is_empty(), "host requires pairing PIN");
@@ -313,7 +338,7 @@ pub extern "system" fn Java_dev_playtogether_PtNative_nativeConnect(
                         }
                         // Shared clipboard: park host text for the Java
                         // poller (take-once slot — latest wins).
-                        Ok(Msg::Clipboard { text }) => {
+                        Ok(Msg::Clipboard { text }) if text.len() <= 1 << 20 => {
                             *clip_in.lock().unwrap() = Some(text);
                         }
                         _ => {}
@@ -876,7 +901,7 @@ pub extern "system" fn Java_dev_playtogether_PtNative_nativeSendClipboard(
     let Ok(text) = env.get_string(&s).map(String::from) else {
         return;
     };
-    if text.is_empty() {
+    if text.is_empty() || text.len() > 1 << 20 {
         return;
     }
     let ctrl = sessions()

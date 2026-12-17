@@ -30,4 +30,6 @@ impl Injector {
     pub fn inject(&mut self, _event: &InputEvent) -> std::io::Result<()> {
         Ok(())
     }
+
+    pub fn set_target(&mut self, _rect: Option<(i32, i32, i32, i32)>) {}
 }

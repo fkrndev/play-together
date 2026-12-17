@@ -197,6 +197,25 @@ async fn run_session(cfg: &SessionConfig, out: Option<Outlet>) -> Result<()> {
         _ => bail!("config needs direct addr or host id"),
     };
     let conn = Connection::new(conn);
+    // Who answered? A host code is only 40 bits of the certificate hash and
+    // the rendezvous/LAN path is untrusted, so the certificate must hash to
+    // the code we asked for, and stay the same one on later visits (TOFU).
+    let host_fp = conn
+        .peer_fingerprint()
+        .context("host presented no certificate")?;
+    let pin_key = match (direct, cfg.host.as_deref()) {
+        (Some(addr), _) => format!("direct@{addr}"),
+        (None, Some(host)) => {
+            let code = host.to_ascii_lowercase();
+            anyhow::ensure!(
+                pt_security::host_id(&host_fp) == code,
+                "the host's certificate does not match code {host} — refusing to connect"
+            );
+            code
+        }
+        _ => unreachable!("validated above"),
+    };
+    pt_security::known_hosts::check_or_pin(&dir, &pin_key, &host_fp)?;
     tracing::info!(remote = %conn.remote_address(), rtt_ms = conn.rtt().as_millis() as u64, "connected");
     emit(&FromEngine::state(SessionState::Connected));
 
@@ -227,41 +246,13 @@ async fn run_session(cfg: &SessionConfig, out: Option<Outlet>) -> Result<()> {
     }
 
     // Stream codec/dims announced by SessionStart. Shared across every
-    // control consumer — the announce can land during the echo check
-    // or clock sync, before watch() starts reading.
+    // control consumer — the announce can land during the clock sync,
+    // before watch() starts reading.
     let stream = StreamInfo::default();
 
-    // Control-channel echo check: wait for our probe verbatim. The
-    // host interleaves its own messages (AssignPlayer, roster,
-    // SessionStart) — those are real, log and keep waiting.
-    let probe = Msg::RequestIdr.encode();
-    session.control().send(&probe).await?;
-    let mut echoed = false;
-    for _ in 0..16 {
-        let echo = session
-            .control()
-            .recv()
-            .await?
-            .context("no echo from host")?;
-        if echo == probe {
-            echoed = true;
-            break;
-        }
-        if let Ok(m) = Msg::decode(&echo) {
-            if let Msg::SessionStart {
-                codec,
-                width,
-                height,
-                ..
-            } = m
-            {
-                stream.set(codec, width, height);
-            }
-            log_control(&m);
-        }
-    }
-    anyhow::ensure!(echoed, "no echo from host");
-    tracing::info!("control channel verified");
+    // Ask for a keyframe right away; the clock sync below doubles as the
+    // control-channel check (the host answers every TimeProbe).
+    session.control().send(&Msg::RequestIdr.encode()).await?;
 
     // Clock sync: host clock in client-clock units, for e2e latency
     // against the wall-clock capture stamps riding in shard pts_us.
@@ -507,6 +498,9 @@ fn log_control(m: &Msg) {
 /// a keyframe before feeding the decoder (mid-stream joins need an IDR).
 /// With `show`, decoded frames go to a winit+D3D11 window on a helper
 /// thread; otherwise frames are just counted.
+/// Largest clipboard text exchanged with the host.
+const MAX_CLIP_BYTES: usize = 1 << 20;
+
 fn wall_us() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -516,20 +510,39 @@ fn wall_us() -> i64 {
 
 /// Stream parameters announced by `Msg::SessionStart`, read by
 /// whichever control consumer sees the message first.
-#[derive(Default, Clone)]
+#[derive(Clone)]
 struct StreamInfo {
     /// Video codec (255 = not yet announced).
     codec: std::sync::Arc<std::sync::atomic::AtomicU8>,
     /// width<<32|height (0 = not yet announced).
     dims: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    /// Bumped whenever the host announces different parameters than
+    /// before (resolution/codec change) so the decoder gets rebuilt.
+    generation: std::sync::Arc<std::sync::atomic::AtomicU32>,
+}
+
+impl Default for StreamInfo {
+    fn default() -> Self {
+        Self {
+            // `AtomicU8::default()` would be 0 (= H.264) and make the
+            // "wait for the announce" loops below return immediately.
+            codec: std::sync::Arc::new(std::sync::atomic::AtomicU8::new(255)),
+            dims: Default::default(),
+            generation: Default::default(),
+        }
+    }
 }
 
 impl StreamInfo {
     fn set(&self, codec: u8, width: u16, height: u16) {
         use std::sync::atomic::Ordering::Relaxed;
-        self.codec.store(codec, Relaxed);
-        self.dims
-            .store(((width as u64) << 32) | height as u64, Relaxed);
+        let dims = ((width as u64) << 32) | height as u64;
+        let old_codec = self.codec.swap(codec, Relaxed);
+        let old_dims = self.dims.swap(dims, Relaxed);
+        // The first announce is not a change.
+        if old_dims != 0 && (old_dims != dims || old_codec != codec) {
+            self.generation.fetch_add(1, Relaxed);
+        }
     }
 }
 
@@ -547,6 +560,7 @@ async fn time_sync(control: &pt_transport::SharedControl, stream: &StreamInfo) -
     }
     let deadline = std::time::Instant::now() + std::time::Duration::from_millis(1200);
     let mut best: Option<(u64, i64)> = None; // (rtt_us, offset)
+    let mut replies = 0usize;
     while std::time::Instant::now() < deadline {
         let left = deadline.saturating_duration_since(std::time::Instant::now());
         let frame = match tokio::time::timeout(left, control.recv()).await {
@@ -570,6 +584,10 @@ async fn time_sync(control: &pt_transport::SharedControl, stream: &StreamInfo) -
         let offset = host_us as i64 - (client_us as i64 + (rtt / 2) as i64);
         if best.map(|(r, _)| rtt < r).unwrap_or(true) {
             best = Some((rtt, offset));
+        }
+        replies += 1;
+        if replies >= probes.len() {
+            break; // every probe answered — no need to wait out the deadline
         }
     }
     if let Some((rtt, offset)) = best {
@@ -612,6 +630,9 @@ async fn watch(
         let control = control.clone();
         tokio::spawn(async move {
             while let Some(text) = rx.recv().await {
+                if text.len() > MAX_CLIP_BYTES {
+                    continue;
+                }
                 if control
                     .send(&Msg::Clipboard { text: text.clone() }.encode())
                     .await
@@ -643,7 +664,7 @@ async fn watch(
                         stream.set(codec, width, height);
                     }
                     if let Msg::Clipboard { ref text } = m {
-                        if !no_clipboard {
+                        if !no_clipboard && text.len() <= MAX_CLIP_BYTES {
                             clip.apply_remote(text);
                             tracing::info!(len = text.len(), "clipboard ← host");
                         }
@@ -692,6 +713,7 @@ async fn watch(
     // Decoder is created on the first keyframe AU — by then the
     // SessionStart codec has arrived (waits up to ~3 s for it).
     let mut dec: Option<pt_decoder::MfDecoder> = None;
+    let mut seen_generation = 0u32;
     let mut codec_deadline: Option<std::time::Instant> = None;
     let mut reass = pt_fec::Reassembler::new();
     let mut adec = pt_audio::OpusDecoder::new().ok();
@@ -945,7 +967,25 @@ async fn watch(
                     continue;
                 }
             }
+            // The host changed resolution/codec mid-stream: the old
+            // decoder is configured for the old picture. Rebuild it on
+            // the next keyframe (the host's new encoder opens with one).
+            let generation = stream.generation.load(std::sync::atomic::Ordering::Relaxed);
+            if dec.is_some() && generation != seen_generation {
+                tracing::info!("stream parameters changed — rebuilding the decoder");
+                dec = None;
+                codec_deadline = None;
+                if !au.keyframe {
+                    need_keyframe = true;
+                    if last_idr_req.elapsed() >= IDR_COOLDOWN {
+                        let _ = control.send(&Msg::RequestIdr.encode()).await;
+                        last_idr_req = std::time::Instant::now();
+                    }
+                    continue;
+                }
+            }
             if dec.is_none() {
+                seen_generation = generation;
                 // Wait briefly for SessionStart to deliver the codec;
                 // unknown after ~3 s means an old host → H.264.
                 let deadline = *codec_deadline

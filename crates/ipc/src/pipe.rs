@@ -22,7 +22,7 @@ use windows::Win32::Storage::FileSystem::{
     PIPE_ACCESS_DUPLEX,
 };
 use windows::Win32::System::Pipes::{
-    CreateNamedPipeW, PIPE_READMODE_BYTE, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
+    CreateNamedPipeW, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT,
 };
 use windows::core::{HSTRING, PCWSTR};
 
@@ -75,8 +75,9 @@ impl EnginePipe {
             CreateNamedPipeW(
                 PCWSTR(wide(name).as_ptr()),
                 OPEN_MODE,
-                PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
-                PIPE_UNLIMITED_INSTANCES,
+                PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+                // One instance: the launcher is the only peer.
+                1,
                 64 * 1024,
                 64 * 1024,
                 0,
@@ -185,16 +186,7 @@ impl Conn {
 
     /// Read one JSON line; `Ok(None)` on EOF.
     pub async fn recv<T: serde::de::DeserializeOwned>(&mut self) -> Result<Option<T>> {
-        let Some(line) = self.lines.next_line().await? else {
-            return Ok(None);
-        };
-        let line = line.trim();
-        if line.is_empty() {
-            return Ok(None);
-        }
-        serde_json::from_str(line)
-            .map(Some)
-            .map_err(|e| anyhow!("malformed IPC message: {e}"))
+        recv_line(&mut self.lines).await
     }
 
     /// Split: read half stays with the caller; a writer task feeds on a
@@ -236,16 +228,35 @@ pub struct PipeIn {
 
 impl PipeIn {
     pub async fn recv<T: serde::de::DeserializeOwned>(&mut self) -> Result<Option<T>> {
-        let Some(line) = self.lines.next_line().await? else {
+        recv_line(&mut self.lines).await
+    }
+}
+
+/// Longest JSON line accepted from the peer.
+const MAX_LINE: usize = 1 << 20;
+
+/// Next JSON message; `Ok(None)` only on a real EOF. Blank lines are
+/// skipped — treating one as EOF would make a stray `\n` shut the engine
+/// down.
+async fn recv_line<R, T>(lines: &mut Lines<BufReader<R>>) -> Result<Option<T>>
+where
+    R: AsyncRead + Unpin,
+    T: serde::de::DeserializeOwned,
+{
+    loop {
+        let Some(line) = lines.next_line().await? else {
             return Ok(None);
         };
         let line = line.trim();
         if line.is_empty() {
-            return Ok(None);
+            continue;
         }
-        serde_json::from_str(line)
+        if line.len() > MAX_LINE {
+            return Err(anyhow!("IPC message too large ({} bytes)", line.len()));
+        }
+        return serde_json::from_str(line)
             .map(Some)
-            .map_err(|e| anyhow!("malformed IPC message: {e}"))
+            .map_err(|e| anyhow!("malformed IPC message: {e}"));
     }
 }
 

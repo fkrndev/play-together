@@ -298,6 +298,9 @@ pub struct DisplayInfo {
     pub name: String,
     pub width: u32,
     pub height: u32,
+    /// Top-left corner on the virtual desktop (can be negative).
+    pub left: i32,
+    pub top: i32,
     /// False for outputs the desktop doesn't extend onto — a virtual
     /// display driver creates the connector but Windows may leave it
     /// detached until the user "extends" the desktop.
@@ -335,6 +338,8 @@ pub fn list_outputs() -> Vec<DisplayInfo> {
                 name: String::from_utf16_lossy(&desc.DeviceName)
                     .trim_end_matches('\0')
                     .to_string(),
+                left: desc.DesktopCoordinates.left,
+                top: desc.DesktopCoordinates.top,
                 width: (desc.DesktopCoordinates.right - desc.DesktopCoordinates.left) as u32,
                 height: (desc.DesktopCoordinates.bottom - desc.DesktopCoordinates.top) as u32,
                 attached: desc.AttachedToDesktop.as_bool(),

@@ -35,6 +35,11 @@ pub struct HostSession {
     control: SharedControl,
     /// Device fingerprints trusted without PIN pairing.
     known_devices: Vec<String>,
+    /// Hex fingerprint of the certificate the peer proved in the TLS
+    /// handshake. When set, the `Hello`'s claimed `device_fp` must equal
+    /// it — otherwise anyone could claim a trusted device's fingerprint
+    /// and skip the PIN.
+    peer_fp: Option<String>,
 }
 
 impl HostSession {
@@ -42,7 +47,15 @@ impl HostSession {
         Self {
             control,
             known_devices,
+            peer_fp: None,
         }
+    }
+
+    /// Requires the client's claimed `device_fp` to match the fingerprint
+    /// of the certificate it authenticated with (hex, any case).
+    pub fn with_peer_fp(mut self, peer_fp: String) -> Self {
+        self.peer_fp = Some(peer_fp.to_ascii_lowercase());
+        self
     }
 
     /// Receives `Hello`, answers `HelloAck` (or `Error` + bail).
@@ -73,7 +86,24 @@ impl HostSession {
                 .await?;
             bail!("client version {version} != {PROTOCOL_VERSION}");
         }
-        let need_pin = !self.known_devices.iter().any(|d| d == &device_fp);
+        if let Some(peer) = &self.peer_fp
+            && !peer.eq_ignore_ascii_case(&device_fp)
+        {
+            self.control
+                .send(
+                    &Msg::Error {
+                        code: ErrorCode::Rejected,
+                        detail: "device fingerprint does not match its certificate".into(),
+                    }
+                    .encode(),
+                )
+                .await?;
+            bail!("client claimed device_fp {device_fp} but authenticated as {peer}");
+        }
+        let need_pin = !self
+            .known_devices
+            .iter()
+            .any(|d| d.eq_ignore_ascii_case(&device_fp));
         self.control
             .send(
                 &Msg::HelloAck {
@@ -274,6 +304,16 @@ mod tests {
         let (h, c) = tokio::join!(host.pair("123456", &t), client.pair("000000", &t),);
         assert!(h.is_err());
         assert!(c.is_err());
+    }
+
+    #[tokio::test]
+    async fn spoofed_device_fp_is_rejected() {
+        let (host_end, client_end) = DuplexChannel::pair();
+        let host = HostSession::new(host_end, vec!["fp-ani".into()]).with_peer_fp("fp-evil".into());
+        let client = ClientSession::new(client_end);
+        let (hello, ack) = tokio::join!(host.accept(), client.hello("fp-ani", "Evil", true),);
+        assert!(hello.is_err());
+        assert!(ack.is_err());
     }
 
     #[tokio::test]

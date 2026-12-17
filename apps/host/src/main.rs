@@ -134,6 +134,11 @@ async fn main() -> Result<()> {
         )
         .init();
     let mut args = Args::parse();
+    // The launcher hands the PIN over through the environment so it never
+    // shows up in the process list; `--pin` stays for manual runs.
+    if args.pin.is_none() {
+        args.pin = std::env::var("PT_PIN").ok().filter(|p| !p.is_empty());
+    }
 
     #[cfg(windows)]
     if args.list_displays {
@@ -257,17 +262,23 @@ async fn main() -> Result<()> {
         match vdd::ParsecVdd::open() {
             Ok(Some(mut v)) => {
                 tracing::info!(ver = %v.version().unwrap_or_default(), "parsec vdd");
+                let before: Vec<(u32, u32)> = pt_capture::list_outputs()
+                    .iter()
+                    .map(|o| (o.adapter_idx, o.output_idx))
+                    .collect();
                 match v.add_display() {
                     Ok(idx) => {
                         tracing::info!(idx, "virtual display added");
                         // Wait for Windows to attach the new output.
                         let mut found = None;
                         for _ in 0..20 {
+                            // The new monitor is the attached output that
+                            // was not there before `add_display`.
                             let outs = pt_capture::list_outputs();
-                            if let Some(last) = outs.last()
-                                && last.attached
-                            {
-                                found = Some(outs.len() as u32 - 1);
+                            if let Some(i) = outs.iter().position(|o| {
+                                o.attached && !before.contains(&(o.adapter_idx, o.output_idx))
+                            }) {
+                                found = Some(i as u32);
                                 break;
                             }
                             std::thread::sleep(std::time::Duration::from_millis(100));
@@ -312,7 +323,27 @@ async fn main() -> Result<()> {
             bitrate: (args.bitrate * 1e6) as u64,
         };
         let recent = recent_shards.clone();
-        std::thread::spawn(move || stream_loop(cfg, v, idr, dims, recent));
+        let rt = tokio::runtime::Handle::current();
+        // Supervisor: a capture/encoder failure (display mode change,
+        // GPU reset, lost desktop) restarts the producer instead of
+        // leaving connected clients on a frozen picture forever. The
+        // sharder outlives restarts so `frame_seq` stays monotonic and
+        // clients' reorder buffers accept the new stream.
+        std::thread::spawn(move || {
+            let mut sharder = pt_fec::Sharder::new();
+            let mut backoff = 1u64;
+            loop {
+                let started = std::time::Instant::now();
+                stream_loop(&cfg, &v, &idr, &dims, &recent, &mut sharder, &rt);
+                idr.store(true, std::sync::atomic::Ordering::Relaxed);
+                if started.elapsed() > std::time::Duration::from_secs(30) {
+                    backoff = 1;
+                }
+                tracing::warn!("video producer stopped — restarting in {backoff} s");
+                std::thread::sleep(std::time::Duration::from_secs(backoff));
+                backoff = (backoff * 2).min(15);
+            }
+        });
         let v = viewers.clone();
         let ex_pid = resolve_exclude_pid(args.exclude_audio.as_deref());
         std::thread::spawn(move || audio_loop(v, ex_pid));
@@ -322,6 +353,11 @@ async fn main() -> Result<()> {
         mouse: args.allow.iter().any(|a| a == "mouse"),
         kbd: args.allow.iter().any(|a| a == "kbd"),
         pad: args.allow.iter().any(|a| a == "pad"),
+        target: if args.stream {
+            mouse_target(args.display.or(vdd_output))
+        } else {
+            None
+        },
     };
     for a in &args.allow {
         if !matches!(a.as_str(), "mouse" | "kbd" | "pad" | "none") {
@@ -342,6 +378,9 @@ async fn main() -> Result<()> {
         host_fp: id.fingerprint,
         devices_path,
         known: Mutex::new(args.known_devices.clone()),
+        limiter: Mutex::new(PinLimiter::default()),
+        preauth: std::sync::atomic::AtomicUsize::new(0),
+        next_session: std::sync::atomic::AtomicU64::new(1),
     });
 
     // Shared text clipboard: a watcher thread reports local copies, an
@@ -359,6 +398,9 @@ async fn main() -> Result<()> {
         let v = viewers.clone();
         tokio::spawn(async move {
             while let Some(text) = rx.recv().await {
+                if text.len() > MAX_CLIP_BYTES {
+                    continue;
+                }
                 broadcast(&v, &pt_protocol::Msg::Clipboard { text }).await;
             }
         });
@@ -391,63 +433,71 @@ struct InputAllow {
     mouse: bool,
     kbd: bool,
     pad: bool,
+    /// Desktop rectangle `(left, top, width, height)` of the captured
+    /// monitor when it is not the primary one — absolute mouse moves are
+    /// mapped onto it instead of the primary display.
+    target: Option<(i32, i32, i32, i32)>,
 }
 
-/// Decode input frames off the stream and replay them locally. Events
-/// outside the granted channels are dropped before reaching SendInput
-/// or the pad pool — the grant is enforced here, not trusted to clients.
-async fn inject_loop(rx: pt_transport::InputReceiver, allow: InputAllow) {
-    let mut injector = match pt_input::Injector::new() {
-        Ok(i) => i,
-        Err(e) => {
-            tracing::warn!("injector init: {e:#}");
-            return;
-        }
-    };
-    let mut pads = pt_virtual_gamepad::PadPool::new();
+/// Desktop rectangle of the captured monitor, so absolute mouse moves
+/// land on it. `None` for the primary monitor (the default).
+fn mouse_target(display: Option<u32>) -> Option<(i32, i32, i32, i32)> {
+    #[cfg(windows)]
+    {
+        let o = pt_capture::list_outputs().into_iter().nth(display? as usize)?;
+        Some((o.left, o.top, o.width as i32, o.height as i32))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = display;
+        None
+    }
+}
+
+/// Longest `Text` event the host replays (UTF-16 units).
+const MAX_TEXT_UNITS: usize = 4096;
+/// Largest clipboard text relayed in either direction.
+const MAX_CLIP_BYTES: usize = 1 << 20;
+
+/// Which grant covers an event: keys + text need `kbd`, the virtual pad
+/// needs `pad`, motion/buttons/wheel need `mouse`.
+fn event_allowed(ev: &pt_protocol::input::InputEvent, allow: InputAllow) -> bool {
+    use pt_protocol::input::InputEvent as IE;
+    match ev {
+        IE::Gamepad { .. } => allow.pad,
+        IE::Key { .. } | IE::Text(_) => allow.kbd,
+        IE::MouseMove(_) | IE::MouseButton { .. } | IE::MouseWheel { .. } => allow.mouse,
+    }
+}
+
+/// Decode input frames off the stream and hand them to a dedicated
+/// injector thread (SendInput and ViGEm calls block, so they must not
+/// run on the async runtime). Events outside the granted channels are
+/// dropped before reaching it — the grant is enforced here, not trusted
+/// to clients. `has_slot`: viewers without a player slot get no pad.
+async fn inject_loop(rx: pt_transport::InputReceiver, allow: InputAllow, has_slot: bool) {
+    use pt_protocol::input::InputEvent as IE;
+    let (tx, thread_rx) = std::sync::mpsc::sync_channel::<IE>(1024);
+    std::thread::spawn(move || inject_worker(thread_rx, allow.target));
     loop {
         match rx.recv().await {
             Ok(Some(frame)) => {
-                if let Some(ev) = pt_input::decode_event(&frame) {
-                    use pt_protocol::input::InputEvent as IE;
-                    let ok = match ev {
-                        IE::Gamepad { .. } => allow.pad,
-                        IE::Key { .. } => allow.kbd,
-                        _ => allow.mouse,
-                    };
-                    if !ok {
-                        continue;
-                    }
-                    if let pt_protocol::input::InputEvent::Gamepad {
-                        pad,
-                        buttons,
-                        left_trigger,
-                        right_trigger,
-                        lx,
-                        ly,
-                        rx,
-                        ry,
-                    } = ev
-                    {
-                        let state = pt_virtual_gamepad::X360State {
-                            buttons,
-                            left_trigger,
-                            right_trigger,
-                            lx,
-                            ly,
-                            rx,
-                            ry,
-                        };
-                        if let Err(e) = pads.update(pad, &state) {
-                            tracing::warn!(pad, "virtual pad: {e:?}");
-                        }
-                        continue;
-                    }
-                    if let Err(e) = injector.inject(&ev) {
-                        tracing::warn!("inject: {e:#}");
-                        return;
-                    }
+                let Some(ev) = pt_input::decode_event(&frame) else {
+                    continue;
+                };
+                if !event_allowed(&ev, allow) {
+                    continue;
                 }
+                match &ev {
+                    // One virtual pad per client (every client sends pad
+                    // 0), and only for devices that hold a player slot.
+                    IE::Gamepad { pad, .. } if !has_slot || *pad != 0 => continue,
+                    IE::Text(t) if t.encode_utf16().count() > MAX_TEXT_UNITS => continue,
+                    _ => {}
+                }
+                // A full queue means the injector is behind: drop, the
+                // next state update supersedes it.
+                let _ = tx.try_send(ev);
             }
             Ok(None) => return,
             Err(e) => {
@@ -455,6 +505,90 @@ async fn inject_loop(rx: pt_transport::InputReceiver, allow: InputAllow) {
                 return;
             }
         }
+    }
+}
+
+/// Replays events on its own thread; when the channel closes (client
+/// left) every key and mouse button still held is released so nothing
+/// stays stuck on the host.
+fn inject_worker(rx: std::sync::mpsc::Receiver<pt_protocol::input::InputEvent>, target: Option<(i32, i32, i32, i32)>) {
+    use pt_protocol::input::InputEvent as IE;
+    let mut injector = match pt_input::Injector::new() {
+        Ok(mut i) => {
+            i.set_target(target);
+            i
+        }
+        Err(e) => {
+            tracing::warn!("injector init: {e:#}");
+            return;
+        }
+    };
+    let mut pads = pt_virtual_gamepad::PadPool::new();
+    let mut held_keys = std::collections::HashSet::<u32>::new();
+    let mut held_buttons = std::collections::HashSet::<u8>::new();
+    let mut errors = 0u64;
+    while let Ok(ev) = rx.recv() {
+        match &ev {
+            IE::Key { scancode, down } => {
+                if *down {
+                    held_keys.insert(*scancode);
+                } else {
+                    held_keys.remove(scancode);
+                }
+            }
+            IE::MouseButton { button, down } => {
+                if *down {
+                    held_buttons.insert(*button);
+                } else {
+                    held_buttons.remove(button);
+                }
+            }
+            _ => {}
+        }
+        let res = if let IE::Gamepad {
+            pad,
+            buttons,
+            left_trigger,
+            right_trigger,
+            lx,
+            ly,
+            rx,
+            ry,
+        } = ev
+        {
+            let state = pt_virtual_gamepad::X360State {
+                buttons,
+                left_trigger,
+                right_trigger,
+                lx,
+                ly,
+                rx,
+                ry,
+            };
+            pads.update(pad, &state).map_err(|e| format!("virtual pad: {e:?}"))
+        } else {
+            injector.inject(&ev).map_err(|e| format!("inject: {e:#}"))
+        };
+        // A failed SendInput (secure desktop, UAC prompt) is transient:
+        // keep serving the channel instead of going deaf until reconnect.
+        if let Err(e) = res {
+            errors += 1;
+            if errors == 1 || errors % 200 == 0 {
+                tracing::warn!(errors, "{e}");
+            }
+        }
+    }
+    for scancode in held_keys {
+        let _ = injector.inject(&IE::Key {
+            scancode,
+            down: false,
+        });
+    }
+    for button in held_buttons {
+        let _ = injector.inject(&IE::MouseButton {
+            button,
+            down: false,
+        });
     }
 }
 
@@ -476,6 +610,8 @@ struct Viewer {
     /// Last (sent, lost) QUIC path counters — windowed loss for viewers
     /// that never send `ClientStats` (Android).
     prev_path: Arc<Mutex<(u64, u64)>>,
+    /// The client asked for audio in its `Hello`.
+    audio: bool,
 }
 
 type Viewers = Arc<Mutex<Vec<Viewer>>>;
@@ -496,6 +632,47 @@ async fn broadcast(viewers: &Viewers, msg: &pt_protocol::Msg) {
     }
 }
 
+/// Most clients that may watch at once (players + spectators).
+const MAX_VIEWERS: usize = 8;
+/// Most connections allowed in the pre-auth phase (handshake / PIN).
+const MAX_PREAUTH: usize = 16;
+/// Time a connection gets to finish its TLS + hello + pairing handshake.
+const HANDSHAKE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
+/// Failed PIN attempts allowed before pairing is locked out.
+const PIN_FREE_ATTEMPTS: u32 = 5;
+
+/// Process-wide limiter for PIN guesses. A 4-digit PIN falls to brute
+/// force in minutes otherwise, so after a few failures pairing is shut
+/// for a growing period (30 s doubling, capped at 30 min). Known devices
+/// are unaffected.
+#[derive(Default)]
+struct PinLimiter {
+    failures: u32,
+    locked_until: Option<std::time::Instant>,
+}
+
+impl PinLimiter {
+    /// `Err(wait)` while locked out.
+    fn check(&self) -> Result<(), std::time::Duration> {
+        match self.locked_until {
+            Some(t) if t > std::time::Instant::now() => Err(t - std::time::Instant::now()),
+            _ => Ok(()),
+        }
+    }
+
+    fn failed(&mut self) {
+        self.failures += 1;
+        if self.failures >= PIN_FREE_ATTEMPTS {
+            let secs = (30u64 << (self.failures - PIN_FREE_ATTEMPTS).min(6)).min(1800);
+            self.locked_until = Some(std::time::Instant::now() + std::time::Duration::from_secs(secs));
+        }
+    }
+
+    fn succeeded(&mut self) {
+        *self = Self::default();
+    }
+}
+
 /// PIN pairing configuration shared across sessions.
 struct PairCfg {
     pin: Option<String>,
@@ -503,11 +680,60 @@ struct PairCfg {
     devices_path: PathBuf,
     /// Devices trusted in this process lifetime (paired or pre-seeded).
     known: Mutex<Vec<String>>,
+    limiter: Mutex<PinLimiter>,
+    /// Connections currently in the pre-auth phase.
+    preauth: std::sync::atomic::AtomicUsize,
+    next_session: std::sync::atomic::AtomicU64,
 }
 
-/// Handshake, PIN-pair unknown devices, then echo control frames back
-/// to the client. While the session lives its connection stays in
-/// `viewers` for the producer.
+/// Counts one pre-auth connection; released on drop.
+struct PreauthSlot(Arc<PairCfg>);
+
+impl PreauthSlot {
+    fn acquire(pair: &Arc<PairCfg>) -> Option<Self> {
+        use std::sync::atomic::Ordering::SeqCst;
+        if pair.preauth.fetch_add(1, SeqCst) >= MAX_PREAUTH {
+            pair.preauth.fetch_sub(1, SeqCst);
+            return None;
+        }
+        Some(Self(pair.clone()))
+    }
+}
+
+impl Drop for PreauthSlot {
+    fn drop(&mut self) {
+        self.0.preauth.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+fn session_start_msg(w: u32, h: u32, codec: u8, fps: u32, audio: bool) -> pt_protocol::Msg {
+    pt_protocol::Msg::SessionStart {
+        video_stream_id: 0,
+        width: w as u16,
+        height: h as u16,
+        refresh_milli_hz: fps * 1000,
+        audio,
+        shared_screen: true,
+        codec,
+    }
+}
+
+async fn reject(control: &SharedControl, code: pt_protocol::ErrorCode, detail: &str) {
+    let _ = control
+        .send(
+            &pt_protocol::Msg::Error {
+                code,
+                detail: detail.into(),
+            }
+            .encode(),
+        )
+        .await;
+    // Let the Error frame reach the client before the connection drops.
+    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+}
+
+/// Handshake, PIN-pair unknown devices, then serve control frames. While
+/// the session lives its connection stays in `viewers` for the producer.
 #[allow(clippy::too_many_arguments)]
 async fn serve(
     inc: quinn::Incoming,
@@ -521,131 +747,175 @@ async fn serve(
     allow: InputAllow,
     clip: Option<Arc<pt_clipboard::SyncState>>,
 ) -> Result<()> {
-    let conn = Connection::new(inc.await.context("handshake")?);
+    use pt_protocol::ErrorCode;
+    let Some(preauth) = PreauthSlot::acquire(&pair) else {
+        inc.refuse();
+        anyhow::bail!("too many connections in the handshake phase");
+    };
+    let conn = Connection::new(
+        tokio::time::timeout(HANDSHAKE_TIMEOUT, inc)
+            .await
+            .context("handshake timed out")?
+            .context("handshake")?,
+    );
     let remote = conn.remote_address();
-    let peer = conn
+    // The TLS handshake proved this certificate; it — not whatever the
+    // client writes in `Hello` — is the device's identity.
+    let peer_fp = conn
         .peer_fingerprint()
-        .map(|fp| pt_security::hex(&fp))
-        .unwrap_or_else(|| "unauthenticated".into());
-    let control: SharedControl = Arc::new(conn.accept_control().await?);
-    let session = HostSession::new(control, pair.known.lock().unwrap().clone());
-    let hello = session.accept().await?;
+        .context("client presented no certificate")?;
+    let peer = pt_security::hex(&peer_fp);
+    let control: SharedControl = Arc::new(
+        tokio::time::timeout(HANDSHAKE_TIMEOUT, conn.accept_control())
+            .await
+            .context("no control stream")??,
+    );
+    let session = HostSession::new(control.clone(), pair.known.lock().unwrap().clone())
+        .with_peer_fp(peer.clone());
+    let hello = tokio::time::timeout(HANDSHAKE_TIMEOUT, session.accept())
+        .await
+        .context("hello timed out")??;
     if hello.need_pin {
-        let control = session.control();
         let Some(pin) = pair.pin.clone() else {
-            control
-                .send(
-                    &pt_protocol::Msg::Error {
-                        code: pt_protocol::ErrorCode::Rejected,
-                        detail: "PIN pairing required (host has no --pin)".into(),
-                    }
-                    .encode(),
-                )
-                .await?;
+            reject(
+                &control,
+                ErrorCode::Rejected,
+                "PIN pairing required (host has no --pin)",
+            )
+            .await;
             anyhow::bail!("unpaired device {peer} and no --pin configured");
         };
+        let locked = pair.limiter.lock().unwrap().check();
+        if let Err(wait) = locked {
+            reject(
+                &control,
+                ErrorCode::Rejected,
+                &format!("too many wrong PINs, try again in {} s", wait.as_secs() + 1),
+            )
+            .await;
+            anyhow::bail!("pairing locked out for {} s ({peer})", wait.as_secs());
+        }
         let transcript = pt_pairing::Transcript {
-            client_fp: conn.peer_fingerprint().context("no client cert")?,
+            client_fp: peer_fp,
             host_fp: pair.host_fp,
             exporter: conn.exporter()?,
         };
-        if let Err(e) = session.pair(&pin, &transcript).await {
+        let paired = tokio::time::timeout(HANDSHAKE_TIMEOUT, session.pair(&pin, &transcript))
+            .await
+            .unwrap_or_else(|_| Err(anyhow::anyhow!("pairing timed out")));
+        if let Err(e) = paired {
+            pair.limiter.lock().unwrap().failed();
             // Let the Error frame reach the client before we drop the
             // connection.
             tokio::time::sleep(std::time::Duration::from_millis(150)).await;
             return Err(e);
         }
+        pair.limiter.lock().unwrap().succeeded();
         // Trust on first successful pairing — persist + trust in-memory.
-        let mut f = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&pair.devices_path)?;
-        use std::io::Write;
-        writeln!(f, "{}", hello.device_fp)?;
-        pair.known.lock().unwrap().push(hello.device_fp.clone());
+        // `hello.device_fp` was verified equal to the certificate's
+        // fingerprint, so it is plain hex and safe to write.
+        let mut known = pair.known.lock().unwrap();
+        if !known.iter().any(|d| d.eq_ignore_ascii_case(&peer)) {
+            use std::io::Write;
+            let mut f = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&pair.devices_path)?;
+            writeln!(f, "{peer}")?;
+            known.push(peer.clone());
+        }
         tracing::info!(%remote, peer, "client paired and trusted");
     }
-    tracing::info!(%remote, peer, client = %hello.name, want_audio = hello.want_audio, "client joined");
+    drop(preauth);
+    if viewers.lock().unwrap().len() >= MAX_VIEWERS {
+        reject(&control, ErrorCode::SessionFull, "the host is full").await;
+        anyhow::bail!("session full, rejecting {peer}");
+    }
+    // The name is client-chosen: strip control characters and bound it.
+    let display_name: String = hello
+        .name
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(32)
+        .collect();
+    tracing::info!(%remote, peer, client = %display_name, want_audio = hello.want_audio, "client joined");
     // A mid-stream joiner always misses the last keyframe — force one
     // now instead of waiting for its RequestIdr round-trip.
     idr_request.store(true, std::sync::atomic::Ordering::Relaxed);
 
     // Player slot + roster broadcast (shared-screen co-op model).
-    let slot = roster.lock().unwrap().join(&hello.device_fp, &hello.name);
-    let control = session.control();
-    control
-        .send(
-            &pt_protocol::Msg::AssignPlayer {
-                slot: slot.map(i32::from).unwrap_or(-1),
-            }
-            .encode(),
-        )
-        .await?;
-    // Tell the client which input surfaces it may use so it can show
-    // only those controls; enforcement itself lives in `inject_loop`.
-    control
-        .send(
-            &pt_protocol::Msg::InputGrants {
-                mouse: allow.mouse,
-                kbd: allow.kbd,
-                pad: allow.pad,
-            }
-            .encode(),
-        )
-        .await?;
-    // `SessionStart` follows once the producer knows its dims (≤5 s).
-    {
-        let control = control.clone();
-        let dims = stream_dims.clone();
-        tokio::spawn(async move {
-            for _ in 0..100 {
-                let d = *dims.lock().unwrap();
-                if let Some((w, h, codec)) = d {
-                    let _ = control
-                        .send(
-                            &pt_protocol::Msg::SessionStart {
-                                video_stream_id: 0,
-                                width: w as u16,
-                                height: h as u16,
-                                refresh_milli_hz: fps * 1000,
-                                audio: true,
-                                shared_screen: true,
-                                codec,
-                            }
-                            .encode(),
-                        )
-                        .await;
-                    return;
+    let sid = pair
+        .next_session
+        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let slot = roster
+        .lock()
+        .unwrap()
+        .join_session(&hello.device_fp, &display_name, sid);
+    let want_audio = hello.want_audio;
+
+    let r: Result<()> = async {
+        let control = session.control();
+        control
+            .send(
+                &pt_protocol::Msg::AssignPlayer {
+                    slot: slot.map(i32::from).unwrap_or(-1),
                 }
-                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                .encode(),
+            )
+            .await?;
+        // Tell the client which input surfaces it may use so it can show
+        // only those controls; enforcement itself lives in `inject_loop`.
+        control
+            .send(
+                &pt_protocol::Msg::InputGrants {
+                    mouse: allow.mouse,
+                    kbd: allow.kbd,
+                    pad: allow.pad,
+                }
+                .encode(),
+            )
+            .await?;
+        // `SessionStart` follows once the producer knows its dims (≤5 s).
+        {
+            let control = control.clone();
+            let dims = stream_dims.clone();
+            tokio::spawn(async move {
+                for _ in 0..100 {
+                    let d = *dims.lock().unwrap();
+                    if let Some((w, h, codec)) = d {
+                        let _ = control
+                            .send(&session_start_msg(w, h, codec, fps, want_audio).encode())
+                            .await;
+                        return;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                }
+            });
+        }
+
+        let viewer = Viewer {
+            conn: conn.clone(),
+            control: control.clone(),
+            stats: Arc::new(Mutex::new(None)),
+            prev_path: Arc::new(Mutex::new((0, 0))),
+            audio: want_audio,
+        };
+        let stats = viewer.stats.clone();
+        viewers.lock().unwrap().push(viewer);
+        let players = roster.lock().unwrap().players();
+        broadcast(&viewers, &pt_protocol::Msg::PlayerRoster(players)).await;
+
+        // Input channel (uni stream tagged 0x01) → SendInput injection.
+        let conn_in = conn.clone();
+        let has_slot = slot.is_some();
+        tokio::spawn(async move {
+            match conn_in.accept_input().await {
+                Ok(rx) => inject_loop(rx, allow, has_slot).await,
+                Err(e) => tracing::debug!("input stream: {e:#}"),
             }
         });
-    }
 
-    let viewer = Viewer {
-        conn: conn.clone(),
-        control: control.clone(),
-        stats: Arc::new(Mutex::new(None)),
-        prev_path: Arc::new(Mutex::new((0, 0))),
-    };
-    let stats = viewer.stats.clone();
-    viewers.lock().unwrap().push(viewer);
-    let players = roster.lock().unwrap().players();
-    broadcast(&viewers, &pt_protocol::Msg::PlayerRoster(players)).await;
-
-    // Input channel (uni stream tagged 0x01) → SendInput injection.
-    let conn_in = conn.clone();
-    tokio::spawn(async move {
-        match conn_in.accept_input().await {
-            Ok(rx) => inject_loop(rx, allow).await,
-            Err(e) => tracing::debug!("input stream: {e:#}"),
-        }
-    });
-
-    let r = async {
-        let control = session.control();
         while let Some(frame) = control.recv().await? {
-            tracing::debug!(bytes = frame.len(), %remote, "echo");
             match pt_protocol::Msg::decode(&frame) {
                 Ok(pt_protocol::Msg::RequestIdr) => {
                     idr_request.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -656,7 +926,8 @@ async fn serve(
                     let cached = recent.lock().unwrap().get(&frame_seq).cloned();
                     if let Some(list) = cached {
                         let mut resent = 0u32;
-                        for idx in shards {
+                        // A frame never has more than a few hundred shards.
+                        for idx in shards.into_iter().take(512) {
                             // Respects the same drop-new gate: a full
                             // send buffer skips the resend — the client
                             // re-NACKs at its own cadence.
@@ -685,9 +956,7 @@ async fn serve(
                         latency_ms,
                     });
                 }
-                // Clock sync: stamp the probe and return it — the
-                // generic echo below still fires; clients filter for
-                // TimeReply.
+                // Clock sync: stamp the probe and return it.
                 Ok(pt_protocol::Msg::TimeProbe { client_us }) => {
                     let reply = pt_protocol::Msg::TimeReply {
                         client_us,
@@ -697,30 +966,38 @@ async fn serve(
                 }
                 // Shared clipboard: apply locally, then relay to every
                 // viewer — including the sender, whose own watcher
-                // suppresses the round-trip echo. `continue` skips the
-                // generic echo below since broadcast already covered it.
+                // suppresses the round-trip echo. Only clients that may
+                // type or click can write the host clipboard, and
                 // `--no-clipboard` drops the message entirely.
                 Ok(pt_protocol::Msg::Clipboard { text }) => {
-                    if let Some(clip) = &clip {
+                    if let Some(clip) = &clip
+                        && (allow.kbd || allow.mouse)
+                        && text.len() <= MAX_CLIP_BYTES
+                    {
                         clip.apply_remote(&text);
-                        broadcast(&viewers, &pt_protocol::Msg::Clipboard { text })
-                            .await;
+                        broadcast(&viewers, &pt_protocol::Msg::Clipboard { text }).await;
                     }
-                    continue;
                 }
                 _ => {}
             }
-            control.send(&frame).await?;
         }
-        Ok::<_, anyhow::Error>(())
+        Ok(())
     }
     .await;
     let id = conn.stable_id();
     viewers.lock().unwrap().retain(|c| c.conn.stable_id() != id);
-    if roster.lock().unwrap().leave(&hello.device_fp).is_some() {
+    // Only evicts the slot while this session still owns it (a reconnect
+    // of the same device may have taken it over).
+    if roster
+        .lock()
+        .unwrap()
+        .leave_session(&hello.device_fp, sid)
+        .is_some()
+    {
         let players = roster.lock().unwrap().players();
         broadcast(&viewers, &pt_protocol::Msg::PlayerRoster(players)).await;
     }
+    conn.close(0, b"bye");
     tracing::info!(%remote, "client left");
     r
 }
@@ -805,6 +1082,7 @@ impl GpuPipe {
 }
 
 /// Producer knobs bundled for the stream thread.
+#[derive(Clone)]
 struct StreamCfg {
     source: VideoSource,
     /// `--display` index into `pt_capture::list_outputs()`, or the
@@ -890,11 +1168,13 @@ impl Pacer {
 /// viewers are pruned each tick — including on a static desktop where
 /// no datagrams flow.
 fn stream_loop(
-    cfg: StreamCfg,
-    viewers: Viewers,
-    idr_request: Arc<std::sync::atomic::AtomicBool>,
-    dims_out: Arc<Mutex<Option<(u32, u32, u8)>>>,
-    recent: RecentShards,
+    cfg: &StreamCfg,
+    viewers: &Viewers,
+    idr_request: &Arc<std::sync::atomic::AtomicBool>,
+    dims_out: &Arc<Mutex<Option<(u32, u32, u8)>>>,
+    recent: &RecentShards,
+    sharder: &mut pt_fec::Sharder,
+    rt: &tokio::runtime::Handle,
 ) {
     use pt_capture::PatternSource;
     use pt_encoder::Input;
@@ -907,7 +1187,7 @@ fn stream_loop(
         codec,
         drop_pct,
         bitrate,
-    } = cfg;
+    } = cfg.clone();
     // --bitrate is both the starting point and the ABR ceiling: a
     // quality cap means "never exceed", not "start there and climb".
     let bitrate_cap = bitrate.max(1_500_000);
@@ -954,7 +1234,7 @@ fn stream_loop(
     let mut gpu_ok = matches!(source, VideoSource::Dxgi);
     let mut enc: Option<Box<dyn pt_encoder::Encoder>> = None;
     let mut dims = (0u32, 0u32);
-    let mut sharder = pt_fec::Sharder::new();
+    let mut announce_dims = false;
     // 1.5 Mbps floor: below that 720p+ looks mushy anyway — rather
     // drop frames than encode unwatchable video.
     let mut abr = pt_session::AbrController::new(bitrate_cap, 1_500_000, bitrate_cap);
@@ -1147,6 +1427,7 @@ fn stream_loop(
             let want_device: Option<()> = None;
             if dims != (w, h) || enc.is_none() {
                 dims = (w, h);
+                announce_dims = true;
                 let enc_device = want_device.as_ref();
                 let make = |dev: Option<&windows::Win32::Graphics::Direct3D11::ID3D11Device>| {
                     match codec {
@@ -1199,6 +1480,14 @@ fn stream_loop(
                         return;
                     }
                 };
+            }
+            if announce_dims {
+                announce_dims = false;
+                if let Some((w, h, c)) = *dims_out.lock().unwrap() {
+                    let v = viewers.clone();
+                    let msg = session_start_msg(w, h, c, fps, true);
+                    rt.spawn(async move { broadcast(&v, &msg).await });
+                }
             }
             let enc = enc.as_mut().unwrap();
             if want_idr {
@@ -1572,7 +1861,7 @@ fn audio_loop(viewers: Viewers, exclude_pid: Option<u32>) {
                 let bytes = pkt.encode();
                 let mut v = viewers.lock().unwrap();
                 v.retain(|c| !c.conn.is_closed());
-                for c in v.iter() {
+                for c in v.iter().filter(|c| c.audio) {
                     let _ = c.conn.send_datagram(bytes.clone().into());
                 }
             }

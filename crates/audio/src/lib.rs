@@ -81,7 +81,7 @@ impl JitterBuffer {
                 Some(a) if self.pending.len() >= TARGET_DEPTH && a > next => {
                     // Enough future packets buffered — conceal the hole.
                     out.push(None);
-                    self.next = Some(next + 1);
+                    self.next = Some(next.wrapping_add(1));
                     continue;
                 }
                 _ => {}

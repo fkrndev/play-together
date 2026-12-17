@@ -6,8 +6,12 @@ public final class PtNative {
         System.loadLibrary("pt_android");
     }
 
-    /** QUIC session to `host:port`; `pin` pairs when asked. Handle, 0 = failure. */
-    public static native long nativeConnect(String identityDir, String hostAddr, String pin);
+    /**
+     * QUIC session to `host:port` (or a share code); `pin` pairs when asked,
+     * `name` is the player name shown in the host's roster. Handle, 0 = failure.
+     */
+    public static native long nativeConnect(
+            String identityDir, String hostAddr, String pin, String name);
 
     /** Next reassembled Annex-B AU, or null on timeout/close. */
     public static native byte[] nativeNextAu(long h, int timeoutMs);
@@ -25,8 +29,9 @@ public final class PtNative {
     public static native int nativeCodec(long h);
 
     /**
-     * Host input grants, bitmask: bit0 = mouse+keyboard, bit1 = gamepad.
-     * Defaults to 0x3 until the host's InputGrants message arrives.
+     * Host input grants, bitmask: bit0 = mouse, bit1 = keyboard,
+     * bit2 = gamepad. Defaults to 0x7 until the host's InputGrants
+     * message arrives.
      */
     public static native int nativeGrants(long h);
 

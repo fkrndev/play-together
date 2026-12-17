@@ -48,11 +48,20 @@ struct Args {
     /// Directory holding the server identity (default: config dir).
     #[arg(long)]
     identity_dir: Option<PathBuf>,
+
+    /// Certificate fingerprint (hex, as logged by the signaling server at
+    /// startup) allowed to request relays. Repeatable. Without any, every
+    /// peer may allocate relays — only fine on a private network.
+    #[arg(long = "broker-fp")]
+    broker_fps: Vec<String>,
 }
 
 #[derive(Default)]
 struct Pool {
     ports: HashSet<u16>,
+    /// Tokens that already have a relay: a repeat request gets the same
+    /// answer instead of another port.
+    tokens: std::collections::HashMap<[u8; TOKEN_LEN], SocketAddr>,
 }
 
 async fn allocate(
@@ -66,13 +75,20 @@ async fn allocate(
 ) -> Result<SocketAddr> {
     {
         let p = pool.lock().expect("lock");
+        if let Some(addr) = p.tokens.get(&token) {
+            return Ok(*addr);
+        }
         if p.ports.len() >= max_relays {
             bail!("the relay is full");
         }
     }
+    if port_max < port_min {
+        bail!("the relay port range is empty");
+    }
     let mut sock = None;
     for _ in 0..50 {
-        let port = rand::random::<u16>() % (port_max - port_min + 1) + port_min;
+        let span = port_max as u32 - port_min as u32 + 1;
+        let port = (port_min as u32 + rand::random::<u32>() % span) as u16;
         if pool.lock().expect("lock").ports.contains(&port) {
             continue;
         }
@@ -83,13 +99,19 @@ async fn allocate(
     }
     let sock = sock.context("no free relay port")?;
     let public = SocketAddr::new(ip, sock.local_addr()?.port());
-    pool.lock().expect("lock").ports.insert(public.port());
+    {
+        let mut p = pool.lock().expect("lock");
+        p.ports.insert(public.port());
+        p.tokens.insert(token, public);
+    }
     let pool = pool.clone();
     tokio::spawn(async move {
         if let Err(e) = relay(sock, token, mbps).await {
             tracing::info!("relay ended: {e:#}");
         }
-        pool.lock().expect("lock").ports.remove(&public.port());
+        let mut p = pool.lock().expect("lock");
+        p.ports.remove(&public.port());
+        p.tokens.remove(&token);
     });
     Ok(public)
 }
@@ -99,6 +121,14 @@ async fn broker_session(
     pool: Arc<Mutex<Pool>>,
     args: &Args,
 ) -> Result<()> {
+    if !args.broker_fps.is_empty() {
+        let fp = pt_transport::endpoint::peer_fingerprint(&conn)
+            .map(|f| pt_security::hex(&f))
+            .unwrap_or_default();
+        if !args.broker_fps.iter().any(|a| a.eq_ignore_ascii_case(&fp)) {
+            bail!("peer {fp} is not an allowed broker");
+        }
+    }
     let (s, r) = conn.accept_bi().await?;
     let mut tx = FramedSend(s);
     let mut rx = FramedRecv(r);
@@ -151,6 +181,13 @@ async fn main() -> Result<()> {
         .unwrap_or_else(|| default_dir("relay-server"));
     let id = Identity::load_or_create(&dir, "server")?;
     tracing::info!(host_id = %id.host_id(), "relay identity");
+    anyhow::ensure!(
+        args.relay_port_min <= args.relay_port_max,
+        "--relay-port-min must not exceed --relay-port-max"
+    );
+    if args.broker_fps.is_empty() {
+        tracing::warn!("no --broker-fp set: any peer can allocate relay ports");
+    }
 
     let ep = pt_transport::endpoint::server(&id, args.listen, &[RV_ALPN])?;
     tracing::info!(addr = %ep.local_addr()?, "relay broker listening");

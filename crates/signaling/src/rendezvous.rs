@@ -63,14 +63,44 @@ pub async fn punch(
     }
 }
 
+/// Most punch/dial candidates taken from one introduction.
+pub const MAX_CANDIDATES: usize = 8;
+
+/// A candidate worth sending packets to: a real unicast address and port.
+pub fn usable_candidate(a: &SocketAddr) -> bool {
+    let ip = a.ip();
+    a.port() != 0
+        && !ip.is_unspecified()
+        && !ip.is_multicast()
+        && !matches!(ip, std::net::IpAddr::V4(v4) if v4.is_broadcast())
+}
+
 fn parse_candidates(observed: &str, locals: &[String]) -> Vec<SocketAddr> {
-    let mut v: Vec<SocketAddr> = std::iter::once(observed)
+    let mut v: Vec<SocketAddr> = Vec::new();
+    for a in std::iter::once(observed)
         .chain(locals.iter().map(String::as_str))
-        .filter_map(|s| s.parse().ok())
-        .filter(|a: &SocketAddr| !a.ip().is_unspecified())
-        .collect();
-    v.dedup();
+        .filter_map(|s| s.parse::<SocketAddr>().ok())
+        .filter(usable_candidate)
+    {
+        if !v.contains(&a) && v.len() < MAX_CANDIDATES {
+            v.push(a);
+        }
+    }
     v
+}
+
+/// The certificate the peer presented must hash to `host_id` — otherwise
+/// whoever answered the dial (a rendezvous operator, a relay, someone on
+/// the LAN) is not the host the user asked for.
+pub fn verify_host_id(conn: &quinn::Connection, host_id: &str) -> Result<()> {
+    let fp = pt_transport::endpoint::peer_fingerprint(conn)
+        .context("the host presented no certificate")?;
+    let got = pt_security::host_id(&fp);
+    if !got.eq_ignore_ascii_case(host_id) {
+        conn.close(1u32.into(), b"host id mismatch");
+        bail!("the peer's certificate does not match host code {host_id} (got {got})");
+    }
+    Ok(())
 }
 
 /// A rendezvous connection on a shared endpoint.
@@ -271,7 +301,10 @@ pub async fn client_connect(
             }
             while let Some(r) = set.join_next().await {
                 match r {
-                    Ok(Ok(conn)) => return Some(conn),
+                    Ok(Ok(conn)) => match verify_host_id(&conn, host_id) {
+                        Ok(()) => return Some(conn),
+                        Err(e) => tracing::warn!("direct dial rejected: {e:#}"),
+                    },
                     Ok(Err(e)) => tracing::debug!("direct dial failed: {e:#}"),
                     Err(e) => tracing::debug!("dial task failed: {e}"),
                 }
@@ -314,6 +347,7 @@ pub async fn client_connect(
         .await
         .context("connecting through the relay timed out")??;
     hello.abort();
+    verify_host_id(&conn, host_id)?;
     tracing::info!(%relay, "relayed path");
     Ok((conn, Path::Relayed))
 }
