@@ -1175,6 +1175,13 @@ fn render_window(
         input_tx: Option<tokio::sync::mpsc::UnboundedSender<InputEvent>>,
         window: Option<Window>,
         renderer: Option<pt_render::Renderer>,
+        hwnd: Option<windows::Win32::Foundation::HWND>,
+        /// Size of the last presented frame — the letterboxed picture's
+        /// aspect, needed to map the mouse onto the video, not the window.
+        video: (u32, u32),
+        held_keys: std::collections::HashSet<u32>,
+        held_buttons: std::collections::HashSet<u8>,
+        last_recover: Option<std::time::Instant>,
     }
 
     impl App {
@@ -1182,6 +1189,76 @@ fn render_window(
             if let Some(tx) = &self.input_tx {
                 let _ = tx.send(ev);
             }
+        }
+
+        /// Let go of every key / button we pressed on the host. Without
+        /// this, Alt-Tab (Alt down here, Alt up in another window) leaves
+        /// the host's Alt stuck down.
+        fn release_all(&mut self) {
+            let keys: Vec<u32> = self.held_keys.drain().collect();
+            for scancode in keys {
+                self.send(InputEvent::Key {
+                    scancode,
+                    down: false,
+                });
+            }
+            let buttons: Vec<u8> = self.held_buttons.drain().collect();
+            for button in buttons {
+                self.send(InputEvent::MouseButton {
+                    button,
+                    down: false,
+                });
+            }
+        }
+
+        /// A failed `Present` means the GPU device was removed or reset
+        /// (driver update, TDR, sleep/resume). Rebuild the renderer —
+        /// at most once a second — instead of staying black forever.
+        fn recover_renderer(&mut self) {
+            if self
+                .last_recover
+                .is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(1))
+            {
+                return;
+            }
+            self.last_recover = Some(std::time::Instant::now());
+            let (Some(hwnd), Some(win)) = (self.hwnd, self.window.as_ref()) else {
+                return;
+            };
+            let size = win.inner_size();
+            self.renderer = None; // release the dead swapchain first
+            match pt_render::Renderer::new(hwnd, size.width, size.height) {
+                Ok(r) => {
+                    tracing::info!("renderer recreated after a present failure");
+                    self.renderer = Some(r);
+                }
+                Err(e) => tracing::warn!("renderer recreate failed: {e:#}"),
+            }
+        }
+
+        /// Window position → 0..65535 over the *video* rectangle: the
+        /// renderer letterboxes, so bars must not count.
+        fn video_norm(&self, x: f64, y: f64) -> Option<(u16, u16)> {
+            let sz = self.window.as_ref()?.inner_size();
+            if sz.width == 0 || sz.height == 0 {
+                return None;
+            }
+            let (ww, wh) = (sz.width as f64, sz.height as f64);
+            let (x0, y0, vw, vh) = match self.video {
+                (vw, vh) if vw > 0 && vh > 0 => {
+                    let va = vw as f64 / vh as f64;
+                    if ww / wh > va {
+                        let w = wh * va;
+                        ((ww - w) / 2.0, 0.0, w, wh)
+                    } else {
+                        let h = ww / va;
+                        (0.0, (wh - h) / 2.0, ww, h)
+                    }
+                }
+                _ => (0.0, 0.0, ww, wh),
+            };
+            let n = |v: f64, o: f64, len: f64| ((v - o) / len).clamp(0.0, 1.0) * 65535.0;
+            Some((n(x, x0, vw) as u16, n(y, y0, vh) as u16))
         }
     }
 
@@ -1213,6 +1290,7 @@ fn render_window(
                 Ok(r) => {
                     self.renderer = Some(r);
                     self.window = Some(window);
+                    self.hwnd = Some(hwnd);
                 }
                 Err(e) => {
                     tracing::error!("renderer init: {e:#}");
@@ -1229,26 +1307,24 @@ fn render_window(
                         let _ = r.resize(s.width, s.height);
                     }
                 }
+                WindowEvent::Focused(false) => self.release_all(),
                 WindowEvent::KeyboardInput { event, .. } => {
                     if let Some(scan) = event.physical_key.to_scancode() {
+                        let down = event.state == ElementState::Pressed;
+                        if down {
+                            self.held_keys.insert(scan);
+                        } else {
+                            self.held_keys.remove(&scan);
+                        }
                         self.send(InputEvent::Key {
                             scancode: scan,
-                            down: event.state == ElementState::Pressed,
+                            down,
                         });
                     }
                 }
                 WindowEvent::CursorMoved { position, .. } => {
-                    if let Some(w) = &self.window {
-                        let sz = w.inner_size();
-                        if sz.width > 0 && sz.height > 0 {
-                            let norm = |v: f64, max: u32| {
-                                (v.clamp(0.0, max as f64) / max as f64 * 65535.0) as u16
-                            };
-                            self.send(InputEvent::MouseMove(pt_protocol::input::MousePos::Abs {
-                                x: norm(position.x, sz.width),
-                                y: norm(position.y, sz.height),
-                            }));
-                        }
+                    if let Some((x, y)) = self.video_norm(position.x, position.y) {
+                        self.send(InputEvent::MouseMove(pt_protocol::input::MousePos::Abs { x, y }));
                     }
                 }
                 WindowEvent::MouseInput { state, button, .. } => {
@@ -1260,10 +1336,13 @@ fn render_window(
                         MouseButton::Forward => 4,
                         MouseButton::Other(n) => (n.min(255)) as u8,
                     };
-                    self.send(InputEvent::MouseButton {
-                        button: b,
-                        down: state == ElementState::Pressed,
-                    });
+                    let down = state == ElementState::Pressed;
+                    if down {
+                        self.held_buttons.insert(b);
+                    } else {
+                        self.held_buttons.remove(&b);
+                    }
+                    self.send(InputEvent::MouseButton { button: b, down });
                 }
                 WindowEvent::MouseWheel { delta, .. } => {
                     let (dx, dy) = match delta {
@@ -1279,10 +1358,19 @@ fn render_window(
                     while let Ok(f) = self.rx.try_recv() {
                         latest = Some(f);
                     }
-                    if let (Some(r), Some((w, h, nv12))) = (self.renderer.as_mut(), latest)
-                        && let Err(e) = r.present_nv12(w, h, &nv12)
-                    {
-                        tracing::warn!("present: {e:#}");
+                    if let Some((w, h, nv12)) = latest {
+                        self.video = (w, h);
+                        if self.renderer.is_none() {
+                            self.recover_renderer(); // an earlier rebuild failed
+                        }
+                        let failed = match self.renderer.as_mut() {
+                            Some(r) => r.present_nv12(w, h, &nv12).err(),
+                            None => None,
+                        };
+                        if let Some(e) = failed {
+                            tracing::warn!("present: {e:#}");
+                            self.recover_renderer();
+                        }
                     }
                 }
                 _ => {}
@@ -1309,6 +1397,11 @@ fn render_window(
         input_tx,
         window: None,
         renderer: None,
+        hwnd: None,
+        video: (0, 0),
+        held_keys: Default::default(),
+        held_buttons: Default::default(),
+        last_recover: None,
     };
     let _ = el.run_app(&mut app);
 }

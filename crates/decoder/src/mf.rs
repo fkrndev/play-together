@@ -5,25 +5,26 @@
 use std::mem::ManuallyDrop;
 use std::ptr;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow};
-use windows::Win32::Foundation::E_NOTIMPL;
+use windows::Win32::Foundation::{E_FAIL, E_NOTIMPL};
 use windows::Win32::Media::MediaFoundation::{
-    CLSID_MSH264DecoderMFT, CLSID_MSH265DecoderMFT, IMF2DBuffer, IMFAsyncCallback,
+    CLSID_MSH264DecoderMFT, CLSID_MSH265DecoderMFT, IMF2DBuffer, IMFActivate, IMFAsyncCallback,
     IMFAsyncCallback_Impl, IMFAsyncResult, IMFMediaEventGenerator, IMFMediaType, IMFSample,
     IMFTransform, MF_E_NOTACCEPTING, MF_E_TRANSFORM_NEED_MORE_INPUT, MF_E_TRANSFORM_STREAM_CHANGE,
-    MF_MT_FRAME_SIZE, MF_MT_GEOMETRIC_APERTURE, MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE,
-    MF_MT_SUBTYPE, MF_TRANSFORM_ASYNC_UNLOCK, MF_VERSION, MFCreateAttributes, MFCreateMediaType,
+    MF_MT_DEFAULT_STRIDE, MF_MT_FRAME_SIZE, MF_MT_GEOMETRIC_APERTURE, MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE,
+    MF_MT_SUBTYPE, MF_LOW_LATENCY, MF_TRANSFORM_ASYNC_UNLOCK, MF_VERSION, MFCreateAttributes, MFCreateMediaType,
     MFCreateMemoryBuffer, MFCreateSample, MFMediaType_Video, MFSTARTUP_LITE, MFStartup,
     MFT_CATEGORY_VIDEO_DECODER, MFT_ENUM_FLAG, MFT_MESSAGE_COMMAND_DRAIN,
-    MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, MFT_OUTPUT_DATA_BUFFER, MFT_REGISTER_TYPE_INFO, MFTEnum2,
+    MFT_MESSAGE_COMMAND_FLUSH, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, MFT_MESSAGE_NOTIFY_END_STREAMING, MFT_OUTPUT_DATA_BUFFER, MFT_REGISTER_TYPE_INFO, MFTEnum2,
     MFVideoArea, MFVideoFormat_H264, MFVideoFormat_HEVC, MFVideoFormat_NV12,
     MFVideoInterlace_Progressive,
 };
 use windows::Win32::System::Com::{
-    CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
+    CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
 };
 use windows::core::{Interface, implement};
 
@@ -34,6 +35,8 @@ use crate::{DecodedFrame, Decoder};
 struct EventShared {
     evgen: IMFMediaEventGenerator,
     tx: mpsc::Sender<u32>,
+    /// Set on drop so the callback chain stops re-arming itself.
+    stopped: AtomicBool,
 }
 
 unsafe impl Send for EventShared {}
@@ -57,6 +60,9 @@ impl IMFAsyncCallback_Impl for EventSink_Impl {
             Err(_) => return Ok(()),
         };
         let _ = shared.tx.send(unsafe { ev.GetType() }.unwrap_or(0));
+        if shared.stopped.load(Ordering::SeqCst) {
+            return Ok(());
+        }
         unsafe {
             let _ = shared
                 .evgen
@@ -72,6 +78,8 @@ pub struct MfDecoder {
     out_buf_size: u32,
     event_rx: Option<mpsc::Receiver<u32>>,
     _events: Option<Arc<EventShared>>,
+    /// Activation object of a packaged/hardware MFT (shut down on drop).
+    activate: Option<IMFActivate>,
 }
 
 unsafe impl Send for MfDecoder {}
@@ -92,44 +100,57 @@ impl MfDecoder {
             MfCodec::H264 => (CLSID_MSH264DecoderMFT, MFVideoFormat_H264),
             MfCodec::Hevc => (CLSID_MSH265DecoderMFT, MFVideoFormat_HEVC),
         };
-        let mft: IMFTransform = match unsafe { CoCreateInstance(&clsid, None, CLSCTX_ALL) } {
-            Ok(m) => m,
-            Err(e) => {
-                // Packaged decoders (the Store "HEVC Video Extensions")
-                // don't register their CLSID system-wide — they're only
-                // reachable through MFTEnum2 activation.
-                let info = MFT_REGISTER_TYPE_INFO {
-                    guidMajorType: MFMediaType_Video,
-                    guidSubtype: subtype,
-                };
-                let mut acts = ptr::null_mut();
-                let mut n = 0u32;
-                unsafe {
-                    MFTEnum2(
-                        MFT_CATEGORY_VIDEO_DECODER,
-                        MFT_ENUM_FLAG(0x3F),
-                        Some(&info),
-                        None,
-                        None,
-                        &mut acts,
-                        &mut n,
-                    )
-                }
-                .with_context(|| format!("decoder MFT for {codec:?}: {e}"))?;
-                let mut mft = None;
-                for i in 0..n {
-                    if let Some(act) = unsafe { (*acts.add(i as usize)).as_ref() }
-                        && let Ok(m) = unsafe { act.ActivateObject::<IMFTransform>() }
-                    {
-                        mft = Some(m);
-                        break;
+        let (mft, activate): (IMFTransform, Option<IMFActivate>) =
+            match unsafe { CoCreateInstance(&clsid, None, CLSCTX_ALL) } {
+                Ok(m) => (m, None),
+                Err(e) => {
+                    // Packaged decoders (the Store "HEVC Video Extensions")
+                    // don't register their CLSID system-wide — they're only
+                    // reachable through MFTEnum2 activation.
+                    let info = MFT_REGISTER_TYPE_INFO {
+                        guidMajorType: MFMediaType_Video,
+                        guidSubtype: subtype,
+                    };
+                    let mut acts: *mut Option<IMFActivate> = ptr::null_mut();
+                    let mut n = 0u32;
+                    unsafe {
+                        MFTEnum2(
+                            MFT_CATEGORY_VIDEO_DECODER,
+                            MFT_ENUM_FLAG(0x3F),
+                            Some(&info),
+                            None,
+                            None,
+                            &mut acts,
+                            &mut n,
+                        )
                     }
+                    .with_context(|| format!("decoder MFT for {codec:?}: {e}"))?;
+                    let mut found = None;
+                    // Take ownership of every activator so the unused ones
+                    // are released, then free the array itself.
+                    for i in 0..n as usize {
+                        let act = unsafe { ptr::read(acts.add(i)) };
+                        if found.is_none()
+                            && let Some(act) = act
+                            && let Ok(m) = unsafe { act.ActivateObject::<IMFTransform>() }
+                        {
+                            found = Some((m, act));
+                        }
+                    }
+                    if !acts.is_null() {
+                        unsafe { CoTaskMemFree(Some(acts as *const _)) };
+                    }
+                    let (m, act) = found
+                        .with_context(|| format!("decoder MFT for {codec:?}: {e}"))?;
+                    (m, Some(act))
                 }
-                mft.with_context(|| format!("decoder MFT for {codec:?}: {e}"))?
-            }
-        };
+            };
         if let Ok(attrs) = unsafe { mft.GetAttributes() } {
             let _ = unsafe { attrs.SetUINT32(&MF_TRANSFORM_ASYNC_UNLOCK, 1) };
+            // Emit each frame as soon as it is decoded. By default the
+            // decoder holds several back (reorder / pipeline depth), which
+            // is steady extra latency on a live stream with no B-frames.
+            let _ = unsafe { attrs.SetUINT32(&MF_LOW_LATENCY, 1) };
         }
         unsafe {
             mft.SetInputType(0, &input_type(subtype, w, h)?, 0)
@@ -164,7 +185,11 @@ impl MfDecoder {
         let mut events = None;
         if let Ok(evgen) = mft.cast::<IMFMediaEventGenerator>() {
             let (tx, rx) = mpsc::channel();
-            let shared = Arc::new(EventShared { evgen, tx });
+            let shared = Arc::new(EventShared {
+                evgen,
+                tx,
+                stopped: AtomicBool::new(false),
+            });
             if unsafe {
                 shared
                     .evgen
@@ -181,6 +206,7 @@ impl MfDecoder {
             out_buf_size,
             event_rx,
             _events: events,
+            activate,
         })
     }
 
@@ -205,44 +231,86 @@ impl MfDecoder {
         let buffer =
             unsafe { sample.ConvertToContiguousBuffer() }.context("ConvertToContiguousBuffer")?;
         let len = unsafe { buffer.GetCurrentLength() }.unwrap_or(0) as usize;
+        let (tw, th) = output_size(&self.mft).unwrap_or((0, 0));
         if let Ok(buf2d) = buffer.cast::<IMF2DBuffer>() {
             unsafe {
                 let (mut p, mut pitch) = (ptr::null_mut(), 0i32);
                 buf2d.Lock2D(&mut p, &mut pitch).context("Lock2D")?;
                 let pitch = pitch.unsigned_abs() as usize;
-                // Pitch includes codec-alignment padding; visible
-                // geometry comes from the negotiated output type.
-                let (tw, th) = output_size(&self.mft).unwrap_or((0, 0));
-                let rows = len / pitch;
-                let h = if th > 0 { th as usize } else { rows / 3 * 2 };
-                let w = (tw as usize).min(pitch).max(1);
-                let src = std::slice::from_raw_parts(p, pitch * rows);
-                let mut nv12 = Vec::with_capacity(w * h * 3 / 2);
-                for y in 0..(h * 3 / 2).min(rows) {
-                    nv12.extend_from_slice(&src[y * pitch..y * pitch + w]);
-                }
-                buf2d.Unlock2D()?;
+                let out = if pitch == 0 {
+                    Err(anyhow!("decoder buffer has a zero pitch"))
+                } else {
+                    // The buffer is `pitch * aligned_h * 3 / 2`: the chroma
+                    // plane starts after the codec-ALIGNED luma height
+                    // (1088 for 1080p), not after the visible height.
+                    let rows = len / pitch;
+                    let aligned_h = rows * 2 / 3;
+                    let w = (tw as usize).min(pitch).max(1);
+                    let h = if th > 0 { th as usize } else { aligned_h };
+                    let h = h.min(aligned_h);
+                    let src = std::slice::from_raw_parts(p, pitch * rows);
+                    Ok(copy_nv12(src, pitch, aligned_h, w, h))
+                };
+                let _ = buf2d.Unlock2D();
+                let (w, h, nv12) = out?;
                 return Ok((w as u32, h as u32, nv12));
             }
         }
-        // Linear buffer: planes are packed luma | UV with stride*rows layout.
-        let (tw, th) = output_size(&self.mft)?;
+        // Linear buffer: luma then interleaved UV, rows `stride` bytes apart.
+        anyhow::ensure!(tw > 0 && th > 0, "decoder reported no output size");
         let (tw, th) = (tw as usize, th as usize);
-        let stride = if th > 0 { len / (th * 3 / 2) } else { tw };
+        let stride = unsafe { self.mft.GetOutputCurrentType(0) }
+            .ok()
+            .and_then(|t| unsafe { t.GetUINT32(&MF_MT_DEFAULT_STRIDE) }.ok())
+            .map(|s| (s as i32).unsigned_abs() as usize)
+            .filter(|&s| s >= tw)
+            .unwrap_or(tw);
+        let aligned_h = (len / stride * 2 / 3).max(th);
         let mut p = ptr::null_mut();
         let mut cur = 0u32;
         unsafe { buffer.Lock(&mut p, None, Some(&mut cur)) }.context("Lock")?;
-        let src = unsafe { std::slice::from_raw_parts(p, len) };
-        let mut nv12 = Vec::with_capacity(tw * th * 3 / 2);
-        for y in 0..th * 3 / 2 {
-            let row = &src[y * stride..y * stride + stride.min(tw)];
-            nv12.extend_from_slice(row);
-            if stride < tw {
-                nv12.resize(nv12.len() + tw - stride, 0);
+        let n = (cur as usize).min(len);
+        let out = if n < stride * (th + th / 2).min(aligned_h * 3 / 2) {
+            Err(anyhow!("decoder buffer too short ({n} bytes)"))
+        } else {
+            let src = unsafe { std::slice::from_raw_parts(p, n) };
+            Ok(copy_nv12(src, stride, aligned_h, tw, th))
+        };
+        let _ = unsafe { buffer.Unlock() };
+        let (w, h, nv12) = out?;
+        Ok((w as u32, h as u32, nv12))
+    }
+}
+
+/// Repack a padded NV12 buffer (`pitch` bytes per row, luma `aligned_h`
+/// rows tall) into a tight `w`×`h` frame. Returns `(w, h, bytes)`.
+fn copy_nv12(src: &[u8], pitch: usize, aligned_h: usize, w: usize, h: usize) -> (usize, usize, Vec<u8>) {
+    let mut nv12 = Vec::with_capacity(w * h * 3 / 2);
+    for y in 0..h {
+        nv12.extend_from_slice(&src[y * pitch..y * pitch + w]);
+    }
+    let chroma = aligned_h * pitch;
+    for y in 0..h / 2 {
+        let o = chroma + y * pitch;
+        nv12.extend_from_slice(&src[o..o + w]);
+    }
+    (w, h, nv12)
+}
+
+impl Drop for MfDecoder {
+    /// Same cycle as the encoder: the event pump keeps an async MFT alive
+    /// from inside its own queue, so stop it and shut the MFT down.
+    fn drop(&mut self) {
+        if let Some(ev) = &self._events {
+            ev.stopped.store(true, Ordering::SeqCst);
+        }
+        unsafe {
+            let _ = self.mft.ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0);
+            let _ = self.mft.ProcessMessage(MFT_MESSAGE_NOTIFY_END_STREAMING, 0);
+            if let Some(a) = self.activate.take() {
+                let _ = a.ShutdownObject();
             }
         }
-        unsafe { buffer.Unlock() }?;
-        Ok((tw as u32, th as u32, nv12))
     }
 }
 
@@ -323,15 +391,9 @@ impl MfDecoder {
     }
 
     fn pump_frame(&mut self) -> Result<Option<DecodedFrame>, windows::core::Error> {
-        let out_sample = unsafe { MFCreateSample() }
-            .context("MFCreateSample (out)")
-            .unwrap();
-        let out_buf = unsafe { MFCreateMemoryBuffer(self.out_buf_size) }
-            .context("MFCreateMemoryBuffer (out)")
-            .unwrap();
-        unsafe { out_sample.AddBuffer(&out_buf) }
-            .context("AddBuffer")
-            .unwrap();
+        let out_sample = unsafe { MFCreateSample() }?;
+        let out_buf = unsafe { MFCreateMemoryBuffer(self.out_buf_size) }?;
+        unsafe { out_sample.AddBuffer(&out_buf) }?;
         let mut out = [MFT_OUTPUT_DATA_BUFFER {
             dwStreamID: 0,
             pSample: ManuallyDrop::new(Some(out_sample)),
@@ -344,7 +406,9 @@ impl MfDecoder {
         let _events = unsafe { ManuallyDrop::take(&mut out[0].pEvents) };
         match r {
             Ok(()) => {
-                let sample = sample.unwrap();
+                let Some(sample) = sample else {
+                    return Err(E_FAIL.into());
+                };
                 let (w, h, nv12) = self.read_nv12(&sample).map_err(|e| {
                     windows::core::Error::new(windows::core::HRESULT(-1), e.to_string())
                 })?;

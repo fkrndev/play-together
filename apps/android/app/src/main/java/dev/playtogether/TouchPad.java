@@ -41,6 +41,10 @@ public class TouchPad extends View {
     private static final float DRAG_SEPARATION = 350f; // px — far 2-finger = drag
     private static final int SCROLL_STEP = 40;         // px per wheel notch
     private static final int ZOOM_STEP = 60;           // px of pinch per zoom notch
+    // TOUCH mode presses the left button only after this long, once the
+    // finger moves, or on lift — pressing at touch-down made the first of
+    // two scroll/zoom fingers click the host before the second landed.
+    private static final long PRESS_DELAY_MS = 70;
 
     private Listener listener;
     private int mode = MODE_CURSOR;
@@ -59,6 +63,8 @@ public class TouchPad extends View {
     private float sepDownX, sepDownY;
     private int primaryId = -1, secondId = -1;
     private boolean absHolding;             // TOUCH: finger down => LMB held
+    private boolean pressPending;           // TOUCH: LMB press not sent yet
+    private final Runnable pressNow = this::firePress;
     private boolean tapDrag;                // CURSOR: 2nd tap held = LMB held
     private long twoFingerDownT;            // 2-finger tap detection
     private float lastTapX, lastTapY;
@@ -74,7 +80,22 @@ public class TouchPad extends View {
     }
     public int getMode() { return mode; }
 
+    /** Send the deferred TOUCH-mode left press, if still pending. */
+    private void firePress() {
+        removeCallbacks(pressNow);
+        if (!pressPending) return;
+        pressPending = false;
+        listener.button(0, true);
+        absHolding = true;
+    }
+
+    private void cancelPress() {
+        removeCallbacks(pressNow);
+        pressPending = false;
+    }
+
     private void releaseHeld() {
+        cancelPress();
         if (dragging) { listener.button(0, false); dragging = false; }
         if (absHolding) { listener.button(0, false); absHolding = false; }
         if (tapDrag) { listener.button(0, false); tapDrag = false; }
@@ -112,8 +133,8 @@ public class TouchPad extends View {
                     // Windows' ~4px double-click box and kill selection.
                     norm(dbl ? lastTapX : x, dbl ? lastTapY : y, n);
                     listener.moveAbs(n[0], n[1]);
-                    listener.button(0, true);
-                    absHolding = true;
+                    pressPending = true;
+                    postDelayed(pressNow, PRESS_DELAY_MS);
                 } else if (dbl) {
                     // Tap-drag: second tap held presses LMB — this
                     // down+the prior tap = a double-click, and the drag
@@ -130,6 +151,7 @@ public class TouchPad extends View {
                     prevSep = (float) Math.hypot(x - downX, y - downY);
                     twoFingerDownT = ev.getEventTime();
                     scrollAcc = 0; zoomAcc = 0;
+                    cancelPress(); // a two-finger gesture, not a click
                     if (absHolding) {
                         // Release LMB before evaluating the gesture.
                         listener.button(0, false);
@@ -149,6 +171,8 @@ public class TouchPad extends View {
                 }
                 float ddx = px - lastX, ddy = py - lastY;
                 lastX = px; lastY = py;
+                // The finger is dragging: the press must be down by now.
+                if (moved && secondId < 0) firePress();
 
                 if (secondId >= 0) {
                     int si = ev.findPointerIndex(secondId);
@@ -231,8 +255,17 @@ public class TouchPad extends View {
             }
             case MotionEvent.ACTION_UP:
             case MotionEvent.ACTION_CANCEL: {
+                boolean cancelled = ev.getActionMasked() == MotionEvent.ACTION_CANCEL;
                 boolean wasTapDrag = tapDrag;
+                // A tap lifts before the delayed press fired: press now so
+                // releaseHeld() below completes the click.
+                if (!cancelled && secondId < 0 && pid == primaryId) firePress();
                 releaseHeld();
+                if (cancelled) {
+                    // The system took the gesture away — no tap, no click.
+                    primaryId = -1; secondId = -1; moved = false;
+                    return true;
+                }
                 if (!moved && ev.getEventTime() - downT < TAP_MS
                         && secondId < 0 && pid == primaryId) {
                     lastTapX = x; lastTapY = y;

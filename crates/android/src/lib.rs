@@ -569,11 +569,15 @@ pub extern "system" fn Java_dev_playtogether_PtNative_nativeNextAu<'local>(
     h: jlong,
     timeout_ms: jint,
 ) -> JByteArray<'local> {
-    let v = sessions()
+    // Clone the queue handle and RELEASE the registry lock before
+    // waiting: `pop` blocks for up to `timeout_ms`, and holding the global
+    // lock meanwhile stalled every other JNI call (input, stats, the
+    // other media thread) behind this wait.
+    let queue = sessions()
         .lock()
         .ok()
-        .and_then(|m| m.get(&h).map(|s| out_bytes(&s.video, timeout_ms)))
-        .flatten();
+        .and_then(|m| m.get(&h).map(|s| s.video.clone()));
+    let v = queue.and_then(|q| out_bytes(&q, timeout_ms));
     match v {
         Some(b) => env.byte_array_from_slice(&b).unwrap_or_default(),
         None => JByteArray::default(),
@@ -588,11 +592,15 @@ pub extern "system" fn Java_dev_playtogether_PtNative_nativeNextAudio<'local>(
     h: jlong,
     timeout_ms: jint,
 ) -> JByteArray<'local> {
-    let v = sessions()
+    // Clone the queue handle and RELEASE the registry lock before
+    // waiting: `pop` blocks for up to `timeout_ms`, and holding the global
+    // lock meanwhile stalled every other JNI call (input, stats, the
+    // other media thread) behind this wait.
+    let queue = sessions()
         .lock()
         .ok()
-        .and_then(|m| m.get(&h).map(|s| out_bytes(&s.audio, timeout_ms)))
-        .flatten();
+        .and_then(|m| m.get(&h).map(|s| s.audio.clone()));
+    let v = queue.and_then(|q| out_bytes(&q, timeout_ms));
     match v {
         Some(b) => env.byte_array_from_slice(&b).unwrap_or_default(),
         None => JByteArray::default(),

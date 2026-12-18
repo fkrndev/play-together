@@ -169,6 +169,32 @@ public class PadOverlay extends View {
 
     public boolean isEditing() { return editing; }
 
+    /** Let go of everything: a cancelled gesture, a hidden overlay or a
+     * lost window must not leave buttons or sticks held on the host. */
+    private void releaseAll() {
+        boolean any = assign.size() > 0 || buttons != 0 || lt != 0 || rt != 0
+                || lx != 0 || ly != 0 || rx != 0 || ry != 0;
+        assign.clear();
+        buttons = 0; lt = rt = lx = ly = rx = ry = 0;
+        dpadBits = 0;
+        lOwner = rOwner = -1;
+        for (Btn b : btns) b.held = false;
+        if (any && !editing) emit();
+        else postInvalidate();
+    }
+
+    @Override
+    protected void onVisibilityChanged(View changed, int visibility) {
+        super.onVisibilityChanged(changed, visibility);
+        if (visibility != View.VISIBLE) releaseAll();
+    }
+
+    @Override
+    protected void onDetachedFromWindow() {
+        releaseAll();
+        super.onDetachedFromWindow();
+    }
+
     public void setEditing(boolean e) {
         editing = e;
         selected = -1;
@@ -484,9 +510,11 @@ public class PadOverlay extends View {
                     if (used) { postInvalidate(); return true; }
                     return false;
                 }
+                case MotionEvent.ACTION_CANCEL:
+                    assign.clear();
+                    return true;
                 case MotionEvent.ACTION_UP:
                 case MotionEvent.ACTION_POINTER_UP:
-                case MotionEvent.ACTION_CANCEL:
                     assign.delete(pid);
                     return true;
             }
@@ -540,9 +568,14 @@ public class PadOverlay extends View {
                 if (used) { emit(); return true; }
                 return false;
             }
+            case MotionEvent.ACTION_CANCEL:
+                // Every pointer is cancelled at once (system gesture, palm
+                // rejection) — releasing just `pid` would leave the rest
+                // of the buttons stuck down.
+                releaseAll();
+                return true;
             case MotionEvent.ACTION_UP:
-            case MotionEvent.ACTION_POINTER_UP:
-            case MotionEvent.ACTION_CANCEL: {
+            case MotionEvent.ACTION_POINTER_UP: {
                 Integer a = assign.get(pid);
                 if (a == null) return false;
                 assign.delete(pid);

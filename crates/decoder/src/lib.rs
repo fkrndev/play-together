@@ -143,6 +143,112 @@ mod tests {
         println!("decoded {frames} frames");
     }
 
+    /// Encode a two-colour NV12 frame, decode it, and check that the
+    /// chroma plane — not just luma — survived. Heights that are not a
+    /// multiple of 16 (1080p, 768p) make the decoder pad its buffer, and
+    /// a wrong chroma offset only shows up as garbled colour.
+    #[cfg(windows)]
+    fn chroma_survives(w: u32, h: u32) {
+        let mut enc = pt_encoder::h264(w, h, 30, 6_000_000, None).expect("encoder");
+        let mut dec = h264(0, 0).expect("decoder");
+        let (wu, hu) = (w as usize, h as usize);
+        // Left half: red (Y=81 U=90 V=240); right half: blue (Y=41 U=240 V=110).
+        let mut nv12 = vec![0u8; wu * hu * 3 / 2];
+        for y in 0..hu {
+            for x in 0..wu {
+                nv12[y * wu + x] = if x < wu / 2 { 81 } else { 41 };
+            }
+        }
+        for y in 0..hu / 2 {
+            for x in 0..wu / 2 {
+                let i = wu * hu + y * wu + x * 2;
+                let (u, v) = if x < wu / 4 { (90, 240) } else { (240, 110) };
+                nv12[i] = u;
+                nv12[i + 1] = v;
+            }
+        }
+        let mut last = None;
+        for i in 0..20u64 {
+            enc.submit(
+                pt_encoder::Input::Nv12(nv12.clone()),
+                Duration::from_millis(i * 33),
+            )
+            .expect("submit");
+            while let Some(au) = enc.next_au_within(Duration::from_millis(20)).expect("au") {
+                dec.submit(&au.data, au.pts).expect("dec submit");
+                while let Some(f) = dec.poll_frame().expect("frame") {
+                    last = Some(f);
+                }
+            }
+        }
+        while let Some(au) = enc.next_au_within(Duration::from_millis(300)).expect("tail") {
+            dec.submit(&au.data, au.pts).expect("dec submit");
+        }
+        for f in dec.drain().expect("drain") {
+            last = Some(f);
+        }
+        let f = last.expect("no decoded frame");
+        assert_eq!((f.width, f.height), (w, h), "visible size");
+        let near = |a: u8, b: u8| (a as i32 - b as i32).abs() <= 14;
+        // Sample chroma in the top rows, the middle, and the very last rows.
+        for cy in [1usize, hu / 4, hu / 2 - 2] {
+            for (cx, (eu, ev)) in [(wu / 8, (90u8, 240u8)), (wu * 3 / 8, (240, 110))] {
+                let i = wu * hu + cy * wu + cx * 2;
+                assert!(
+                    near(f.nv12[i], eu) && near(f.nv12[i + 1], ev),
+                    "{w}x{h}: chroma at ({cx},{cy}) = ({}, {}), want ({eu}, {ev})",
+                    f.nv12[i],
+                    f.nv12[i + 1]
+                );
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn chroma_survives_1080p() {
+        chroma_survives(1920, 1080);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn chroma_survives_768p() {
+        chroma_survives(1366, 768);
+    }
+
+    /// Output must follow input closely. A decoder left in its default
+    /// mode buffers several frames before emitting anything, which shows
+    /// up as steady extra latency in the client.
+    #[cfg(windows)]
+    #[test]
+    fn decoder_does_not_buffer_frames() {
+        let (w, h) = (640u32, 360u32);
+        let mut enc = pt_encoder::h264(w, h, 30, 3_000_000, None).expect("encoder");
+        let mut dec = h264(0, 0).expect("decoder");
+        let (mut aus_in, mut frames_out) = (0usize, 0usize);
+        let mut worst_lag = 0usize;
+        for i in 0..40u64 {
+            let mut nv12 = vec![128u8; (w * h * 3 / 2) as usize];
+            for (n, y) in nv12[..(w * h) as usize].iter_mut().enumerate() {
+                *y = ((n as u64 + i * 7) % 220) as u8 + 16;
+            }
+            enc.submit(pt_encoder::Input::Nv12(nv12), Duration::from_millis(i * 33))
+                .expect("submit");
+            while let Some(au) = enc.next_au_within(Duration::from_millis(30)).expect("au") {
+                dec.submit(&au.data, au.pts).expect("dec submit");
+                aus_in += 1;
+                while let Some(_f) = dec.poll_frame().expect("frame") {
+                    frames_out += 1;
+                }
+                if aus_in > 10 {
+                    worst_lag = worst_lag.max(aus_in - frames_out);
+                }
+            }
+        }
+        println!("aus_in={aus_in} frames_out={frames_out} worst_lag={worst_lag}");
+        assert!(worst_lag <= 2, "decoder holds {worst_lag} frames back");
+    }
+
     /// AMF-encoded bitstream must decode on the Microsoft MFT decoder —
     /// this is the production pair on AMD hosts.
     #[cfg(windows)]

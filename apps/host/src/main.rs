@@ -1626,6 +1626,9 @@ fn stream_loop(
                 };
             }
             if announce_dims {
+                // A fresh encoder: capture stamps queued for the old one
+                // would be paired with the new one's AUs.
+                cap_fifo.clear();
                 announce_dims = false;
                 if let Some((w, h, c)) = *dims_out.lock().unwrap() {
                     let v = viewers.clone();

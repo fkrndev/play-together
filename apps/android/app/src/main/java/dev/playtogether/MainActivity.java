@@ -1658,9 +1658,51 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     private static final int MAX_AU_BYTES = 4 * 1024 * 1024;
     private long lastIdrAsk = 0;
 
+    /** A decoder for `mime` rendering to `target`, tuned for low latency. */
+    private MediaCodec openVideoDecoder(String mime, Surface target,
+                                        boolean adaptive) throws java.io.IOException {
+        MediaCodec c = MediaCodec.createDecoderByType(mime);
+        try {
+            MediaFormat fmt = MediaFormat.createVideoFormat(mime, 1280, 720);
+            // The default input buffer is sized for 720p; a high-bitrate
+            // keyframe is larger and would overflow it.
+            fmt.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, MAX_AU_BYTES);
+            // The host tags its streams BT.709 limited range; say so, in
+            // case a bitstream carries no colour description.
+            fmt.setInteger(MediaFormat.KEY_COLOR_STANDARD,
+                    MediaFormat.COLOR_STANDARD_BT709);
+            fmt.setInteger(MediaFormat.KEY_COLOR_RANGE,
+                    MediaFormat.COLOR_RANGE_LIMITED);
+            fmt.setInteger(MediaFormat.KEY_COLOR_TRANSFER,
+                    MediaFormat.COLOR_TRANSFER_SDR_VIDEO);
+            // Realtime priority + the low-latency decode mode (API 30+;
+            // older decoders ignore the unknown key).
+            fmt.setInteger(MediaFormat.KEY_PRIORITY, 0);
+            fmt.setInteger("low-latency", 1);
+            if (adaptive) {
+                // Lets the decoder follow a host resolution change without
+                // being reconfigured.
+                fmt.setInteger(MediaFormat.KEY_MAX_WIDTH, 3840);
+                fmt.setInteger(MediaFormat.KEY_MAX_HEIGHT, 2160);
+            }
+            c.configure(fmt, target, null, 0);
+            c.start();
+            return c;
+        } catch (RuntimeException e) {
+            c.release();
+            throw e;
+        }
+    }
+
     private void startVideo(long h) {
         videoThread = new Thread(() -> {
             MediaCodec codec = null;
+            // The surface the codec currently renders to. The activity's
+            // Surface is destroyed when the app goes to the background and
+            // a new one appears on return — the codec must follow it, or
+            // the picture stays frozen after the user comes back.
+            Surface bound = null;
+            Surface failed = null;
             try {
                 while (surface == null && running) Thread.sleep(20);
                 // Wait for the host's codec announce (≤3 s), then pick
@@ -1671,21 +1713,36 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                     vc = PtNative.nativeCodec(h);
                     if (vc < 0) Thread.sleep(20);
                 }
+                bound = surface;
+                if (bound == null || !running) return;
                 String mime = vc == 1 ? "video/hevc" : "video/avc";
-                codec = MediaCodec.createDecoderByType(mime);
-                MediaFormat fmt = MediaFormat.createVideoFormat(mime, 1280, 720);
-                // The default input buffer is sized for 720p; a high-bitrate
-                // keyframe is larger and would overflow it.
-                fmt.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, MAX_AU_BYTES);
-                codec.configure(fmt, surface, null, 0);
-                codec.start();
+                try {
+                    codec = openVideoDecoder(mime, bound, true);
+                } catch (RuntimeException e) {
+                    android.util.Log.w("pt", "adaptive decoder refused: " + e);
+                    codec = openVideoDecoder(mime, bound, false);
+                }
                 MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
                 long pts = 0;
                 while (running) {
+                    Surface cur = surface;
+                    if (cur != null && cur != bound && cur != failed) {
+                        try {
+                            codec.setOutputSurface(cur);
+                            bound = cur;
+                            // Frames decoded while nothing was on screen are
+                            // gone; start the picture from a keyframe.
+                            PtNative.nativeRequestIdr(h);
+                        } catch (RuntimeException e) {
+                            android.util.Log.w("pt", "setOutputSurface: " + e);
+                            failed = cur;
+                        }
+                    }
+                    boolean render = cur != null && cur == bound;
                     byte[] au = PtNative.nativeNextAu(h, 10);
                     if (au == null) {
                         int out = codec.dequeueOutputBuffer(info, 3000);
-                        if (out >= 0) codec.releaseOutputBuffer(out, true);
+                        if (out >= 0) codec.releaseOutputBuffer(out, render);
                         continue;
                     }
                     int idx = codec.dequeueInputBuffer(10000);
@@ -1713,7 +1770,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                     for (;;) {
                         int out = codec.dequeueOutputBuffer(info, 0);
                         if (out < 0) break;
-                        codec.releaseOutputBuffer(out, true);
+                        codec.releaseOutputBuffer(out, render);
                     }
                 }
             } catch (Exception e) {
@@ -1726,6 +1783,29 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     }
 
     // ---- audio (best effort: opus → AudioTrack) ---------------------
+
+    /** Playout track: ~30-40 ms buffer, game usage. */
+    private AudioTrack newAudioTrack() {
+        return new AudioTrack.Builder()
+                .setAudioAttributes(new AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_GAME)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                        .build())
+                .setAudioFormat(new AudioFormat.Builder()
+                        .setSampleRate(48000)
+                        .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO)
+                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                        .build())
+                // ~30-40 ms of playout buffer — a 1 s buffer
+                // makes audio lag visibly behind the video.
+                .setBufferSizeInBytes(Math.max(
+                        AudioTrack.getMinBufferSize(48000,
+                                AudioFormat.CHANNEL_OUT_STEREO,
+                                AudioFormat.ENCODING_PCM_16BIT) * 2,
+                        8 * 1024))
+                .setTransferMode(AudioTrack.MODE_STREAM)
+                .build();
+    }
 
     private void startAudio(long h) {
         audioThread = new Thread(() -> {
@@ -1775,25 +1855,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                 fmt.setByteBuffer("csd-2", sp);
                 codec.configure(fmt, null, null, 0);
                 codec.start();
-                track = new AudioTrack.Builder()
-                        .setAudioAttributes(new AudioAttributes.Builder()
-                                .setUsage(AudioAttributes.USAGE_GAME)
-                                .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-                                .build())
-                        .setAudioFormat(new AudioFormat.Builder()
-                                .setSampleRate(48000)
-                                .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO)
-                                .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                                .build())
-                        // ~30-40 ms of playout buffer — a 1 s buffer
-                        // makes audio lag visibly behind the video.
-                        .setBufferSizeInBytes(Math.max(
-                                AudioTrack.getMinBufferSize(48000,
-                                        AudioFormat.CHANNEL_OUT_STEREO,
-                                        AudioFormat.ENCODING_PCM_16BIT) * 2,
-                                8 * 1024))
-                        .setTransferMode(AudioTrack.MODE_STREAM)
-                        .build();
+                track = newAudioTrack();
                 track.play();
                 MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
                 long pts = 0;
@@ -1830,9 +1892,21 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                             byte[] b = new byte[info.size];
                             pcm.position(info.offset);
                             pcm.get(b);
-                            track.write(b, 0, b.length);
-                            aPcm += b.length;
-                            aOut++;
+                            int wrote = track.write(b, 0, b.length);
+                            if (wrote < 0) {
+                                // Headphones unplugged / Bluetooth dropped:
+                                // the track is dead (ERROR_DEAD_OBJECT) and
+                                // would stay silent forever. Rebuild it on
+                                // the new route.
+                                android.util.Log.w("pt", "AudioTrack write " + wrote + " — rebuilding");
+                                try { track.release(); } catch (Exception ignored) {}
+                                Thread.sleep(150);
+                                track = newAudioTrack();
+                                track.play();
+                            } else {
+                                aPcm += wrote;
+                                aOut++;
+                            }
                         }
                         codec.releaseOutputBuffer(out, false);
                     }
@@ -1931,6 +2005,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                         + " a_in=" + aIn + " a_out=" + aOut + " a_pcm=" + aPcm
                         + " [" + aFmt + "]");
                 String[] p = PtNative.nativePerf(session).split(" ");
+                if (p.length < 2) p = new String[]{"0", "0"}; // session just closed
                 statsView.setText(p[0] + " fps\n" + p[1] + " ms");
                 // Pre-first-frame stage text so the black screen explains
                 // itself; aus>0 means at least one frame has been drawn.
@@ -2064,6 +2139,14 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
             return super.dispatchKeyEvent(event);
         }
         if (session == 0) return super.dispatchKeyEvent(event);
+        // Hardware volume keys stay with the system — they are not the
+        // host's keyboard, and swallowing them left no way to adjust the
+        // stream's loudness.
+        if (code == KeyEvent.KEYCODE_VOLUME_UP
+                || code == KeyEvent.KEYCODE_VOLUME_DOWN
+                || code == KeyEvent.KEYCODE_VOLUME_MUTE) {
+            return super.dispatchKeyEvent(event);
+        }
         boolean down = event.getAction() == KeyEvent.ACTION_DOWN
                 || event.getAction() == KeyEvent.ACTION_MULTIPLE;
         if (event.getAction() != KeyEvent.ACTION_DOWN
@@ -2126,8 +2209,15 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         return super.onGenericMotionEvent(event);
     }
 
+    /** Radial-free per-axis deadzone so a resting stick that reads ±0.05
+     * doesn't drift the host's camera. The live range is rescaled to the
+     * full ±32767. */
     private static int stick(float v) {
-        return Math.round(v * 32767f);
+        final float dead = 0.12f;
+        float a = Math.abs(v);
+        if (a < dead) return 0;
+        float scaled = Math.min(1f, (a - dead) / (1f - dead));
+        return Math.round(Math.signum(v) * scaled * 32767f);
     }
 
     private static int trig(float v) {

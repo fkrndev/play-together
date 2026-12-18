@@ -46,6 +46,8 @@ pub struct Duplicator {
     pub format: DXGI_FORMAT,
     /// Number of times the duplication was rebuilt (ACCESS_LOST etc).
     pub resets: u32,
+    /// Consecutive failed rebuilds (secure desktop up: UAC, lock screen).
+    rebuild_failures: u32,
     freq: i64,
 }
 
@@ -105,6 +107,7 @@ impl Duplicator {
             height,
             format,
             resets: 0,
+            rebuild_failures: 0,
             freq,
         })
     }
@@ -157,7 +160,26 @@ impl Duplicator {
             Err(e) if e.code() == DXGI_ERROR_WAIT_TIMEOUT => Err(crate::CaptureError::Retry),
             Err(e) if e.code() == DXGI_ERROR_ACCESS_LOST => {
                 // Desktop switch / mode change / secure desktop: rebuild.
-                let (dup, w, h, f) = duplicate(&self.adapter, &self.device, self.output_idx)?;
+                let (dup, w, h, f) = match duplicate(&self.adapter, &self.device, self.output_idx)
+                {
+                    Ok(d) => d,
+                    Err(err) => {
+                        // A UAC prompt or the lock screen runs on a secure
+                        // desktop that cannot be duplicated: wait it out
+                        // instead of failing (which would tear down the
+                        // whole encode pipeline). Give up after ~60 s.
+                        self.rebuild_failures += 1;
+                        if self.rebuild_failures > 600 {
+                            return Err(err);
+                        }
+                        if self.rebuild_failures == 1 {
+                            tracing::info!("desktop not duplicable right now ({err}); waiting");
+                        }
+                        std::thread::sleep(Duration::from_millis(100));
+                        return Err(crate::CaptureError::Retry);
+                    }
+                };
+                self.rebuild_failures = 0;
                 if (w, h, f) != (self.width, self.height, self.format) {
                     self.target = make_texture(&self.device, w, h, f, D3D11_USAGE_DEFAULT, 0, 0)?;
                     self.staging = make_texture(

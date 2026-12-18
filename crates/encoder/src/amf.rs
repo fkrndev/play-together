@@ -8,6 +8,9 @@ use std::collections::VecDeque;
 use std::time::Duration;
 
 use amffi::components::video_encoder_hevc::{
+    AMF_VIDEO_ENCODER_HEVC_INPUT_COLOR_PROFILE, AMF_VIDEO_ENCODER_HEVC_OUTPUT_COLOR_PRIMARIES,
+    AMF_VIDEO_ENCODER_HEVC_OUTPUT_COLOR_PROFILE, AMF_VIDEO_ENCODER_HEVC_OUTPUT_FULL_RANGE_COLOR,
+    AMF_VIDEO_ENCODER_HEVC_OUTPUT_TRANSFER_CHARACTERISTIC,
     AMF_VIDEO_ENCODER_HEVC, AMF_VIDEO_ENCODER_HEVC_FORCE_PICTURE_TYPE,
     AMF_VIDEO_ENCODER_HEVC_FRAMERATE, AMF_VIDEO_ENCODER_HEVC_FRAMESIZE,
     AMF_VIDEO_ENCODER_HEVC_GOP_SIZE, AMF_VIDEO_ENCODER_HEVC_HEADER_INSERTION_MODE,
@@ -21,6 +24,9 @@ use amffi::components::video_encoder_hevc::{
     AMFVideoHeaderInsertionMode,
 };
 use amffi::components::video_encoder_vce::{
+    AMF_VIDEO_ENCODER_FULL_RANGE_COLOR, AMF_VIDEO_ENCODER_INPUT_COLOR_PROFILE,
+    AMF_VIDEO_ENCODER_OUTPUT_COLOR_PRIMARIES, AMF_VIDEO_ENCODER_OUTPUT_COLOR_PROFILE,
+    AMF_VIDEO_ENCODER_OUTPUT_TRANSFER_CHARACTERISTIC,
     AMF_VIDEO_ENCODER_EXTRADATA, AMF_VIDEO_ENCODER_FORCE_PICTURE_TYPE, AMF_VIDEO_ENCODER_FRAMERATE,
     AMF_VIDEO_ENCODER_FRAMESIZE, AMF_VIDEO_ENCODER_IDR_PERIOD,
     AMF_VIDEO_ENCODER_MAX_CONSECUTIVE_BPICTURES, AMF_VIDEO_ENCODER_OUTPUT_DATA_TYPE,
@@ -227,6 +233,31 @@ impl AmfEncoder {
             }
         }
 
+        // Tag the stream BT.709 limited range — what the Video Processor
+        // writes and every client assumes. Advisory: older runtimes may
+        // not know some of these properties.
+        let tag = |name: &widestring::WideCStr, value: i64| {
+            if let Err(e) = enc.set_property(name, value) {
+                tracing::debug!(?name, "AMF declined colour tag: {e:?}");
+            }
+        };
+        match codec {
+            AmfCodec::Avc => {
+                let _ = enc.set_property(AMF_VIDEO_ENCODER_FULL_RANGE_COLOR, false);
+                tag(AMF_VIDEO_ENCODER_INPUT_COLOR_PROFILE, 1); // BT.709
+                tag(AMF_VIDEO_ENCODER_OUTPUT_COLOR_PROFILE, 1);
+                tag(AMF_VIDEO_ENCODER_OUTPUT_COLOR_PRIMARIES, 1);
+                tag(AMF_VIDEO_ENCODER_OUTPUT_TRANSFER_CHARACTERISTIC, 1);
+            }
+            AmfCodec::Hevc => {
+                let _ = enc.set_property(AMF_VIDEO_ENCODER_HEVC_OUTPUT_FULL_RANGE_COLOR, false);
+                tag(AMF_VIDEO_ENCODER_HEVC_INPUT_COLOR_PROFILE, 1);
+                tag(AMF_VIDEO_ENCODER_HEVC_OUTPUT_COLOR_PROFILE, 1);
+                tag(AMF_VIDEO_ENCODER_HEVC_OUTPUT_COLOR_PRIMARIES, 1);
+                tag(AMF_VIDEO_ENCODER_HEVC_OUTPUT_TRANSFER_CHARACTERISTIC, 1);
+            }
+        }
+
         enc.init(AMFSurfaceFormat::Nv12, width as i32, height as i32)
             .map_err(|e| anyhow!("AMF encoder init: {e:?}"))?;
 
@@ -280,6 +311,10 @@ impl AmfEncoder {
     /// Host-memory NV12 surface — a fresh allocation per frame, since
     /// AMF holds the surface until the frame leaves the pipeline.
     fn surface_from_nv12(&self, nv12: &[u8]) -> Result<AMFSurface> {
+        anyhow::ensure!(
+            nv12.len() == (self.width as usize * self.height as usize * 3) / 2,
+            "NV12 size mismatch"
+        );
         let surface = self
             .context
             .alloc_surface(
@@ -384,10 +419,12 @@ impl Encoder for AmfEncoder {
                 ),
             };
             r.map_err(|e| anyhow!("force IDR: {e:?}"))?;
-            self.want_idr = false;
         }
         match self.enc.submit_input(&surface) {
             Ok(()) => {
+                // Only now is the request consumed: an `InputFull` retry
+                // must still carry the forced IDR.
+                self.want_idr = false;
                 self.pump()?;
                 Ok(true)
             }

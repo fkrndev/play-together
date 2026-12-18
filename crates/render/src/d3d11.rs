@@ -357,18 +357,18 @@ mod tests {
     /// Offscreen proof of the shader path: upload a known NV12 frame,
     /// draw to a render-target texture, read back via staging, and check
     /// the center pixel is the expected saturated red-ish color (the
-    /// BT.601 expansion of Y=81,U=90,V=240 — classic "red" bars value).
+    /// BT.709 limited-range red: Y=63, U=102, V=240).
     #[test]
     fn nv12_upload_to_pixels() {
         use super::*;
         let (w, h) = (64u32, 64u32);
         let mut nv12 = vec![0u8; (w * h * 3 / 2) as usize];
         for v in nv12[..(w * h) as usize].iter_mut() {
-            *v = 81; // luma
+            *v = 63; // luma
         }
         let luma = (w * h) as usize;
         for i in 0..(w * h / 4) as usize {
-            nv12[luma + i * 2] = 90; // U
+            nv12[luma + i * 2] = 102; // U
             nv12[luma + i * 2 + 1] = 240; // V
         }
 
@@ -603,6 +603,47 @@ mod tests {
             println!("center pixel B={b} G={g} R={r}");
             assert!(r > 200, "red channel {r}");
             assert!(g < 40 && b < 40, "g={g} b={b}");
+        }
+    }
+
+    /// Resizing the window after frames were presented must keep working:
+    /// the swapchain can only resize once nothing (including the pipeline's
+    /// bound render target) still references its back buffer.
+    #[test]
+    fn resize_after_present_succeeds() {
+        use super::*;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DestroyWindow, WINDOW_EX_STYLE, WS_OVERLAPPEDWINDOW,
+        };
+        let hwnd = unsafe {
+            CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                windows::core::w!("STATIC"),
+                windows::core::w!("pt-render-test"),
+                WS_OVERLAPPEDWINDOW,
+                0,
+                0,
+                320,
+                240,
+                None,
+                None,
+                None,
+                None,
+            )
+        }
+        .expect("test window");
+        let mut r = Renderer::new(hwnd, 320, 240).expect("renderer");
+        let (w, h) = (64u32, 64u32);
+        let nv12 = vec![128u8; (w * h * 3 / 2) as usize];
+        r.present_nv12(w, h, &nv12).expect("first present");
+        r.resize(500, 300).expect("resize after present");
+        r.present_nv12(w, h, &nv12).expect("present after resize");
+        r.resize(1, 1).expect("minimise-sized resize");
+        r.resize(640, 360).expect("restore");
+        r.present_nv12(w, h, &nv12).expect("present after restore");
+        drop(r);
+        unsafe {
+            let _ = DestroyWindow(hwnd);
         }
     }
 }

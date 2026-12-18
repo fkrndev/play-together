@@ -10,6 +10,7 @@
 use std::mem::ManuallyDrop;
 use std::ptr;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -27,10 +28,10 @@ use windows::Win32::Media::MediaFoundation::{
     MF_MT_VIDEO_PRIMARIES, MF_MT_YUV_MATRIX, MF_SA_D3D11_AWARE, MF_TRANSFORM_ASYNC_UNLOCK,
     MF_VERSION, MFCreateAttributes, MFCreateDXGIDeviceManager, MFCreateDXGISurfaceBuffer,
     MFCreateMediaType, MFCreateMemoryBuffer, MFCreateSample, MFMediaType_Video,
-    MFNominalRange_0_255, MFSTARTUP_LITE, MFSampleExtension_CleanPoint, MFStartup,
+    MFNominalRange_16_235, MFSTARTUP_LITE, MFSampleExtension_CleanPoint, MFStartup,
     MFT_CATEGORY_VIDEO_ENCODER, MFT_ENUM_FLAG_HARDWARE, MFT_ENUM_FLAG_SORTANDFILTER,
-    MFT_MESSAGE_COMMAND_DRAIN, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING,
-    MFT_MESSAGE_NOTIFY_START_OF_STREAM, MFT_MESSAGE_SET_D3D_MANAGER, MFT_OUTPUT_DATA_BUFFER,
+    MFT_MESSAGE_COMMAND_DRAIN, MFT_MESSAGE_COMMAND_FLUSH, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING,
+    MFT_MESSAGE_NOTIFY_END_STREAMING, MFT_MESSAGE_NOTIFY_START_OF_STREAM, MFT_MESSAGE_SET_D3D_MANAGER, MFT_OUTPUT_DATA_BUFFER,
     MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES, MFT_OUTPUT_STREAM_PROVIDES_SAMPLES,
     MFT_REGISTER_TYPE_INFO, MFTEnum2, MFVideoFormat_H264, MFVideoFormat_NV12,
     MFVideoInterlace_Progressive, MFVideoPrimaries_BT709, MFVideoTransFunc_709,
@@ -67,6 +68,9 @@ pub struct MfEncoder {
     pending_outputs: u32,
     /// Keeps the sink alive for the MFT's lifetime.
     _events: Option<Arc<EventShared>>,
+    /// The activation object a hardware MFT came from — it must be shut
+    /// down explicitly or the MFT (and its GPU session) never goes away.
+    activate: Option<IMFActivate>,
     /// MFT allocates output samples itself (`PROVIDES`/`CAN_PROVIDE` —
     /// vendor hardware MFTs) vs. caller must supply a buffer+sample
     /// (Microsoft software MFT).
@@ -82,6 +86,8 @@ pub struct MfEncoder {
 struct EventShared {
     evgen: IMFMediaEventGenerator,
     tx: mpsc::Sender<u32>,
+    /// Set on drop so the callback chain stops re-arming itself.
+    stopped: AtomicBool,
 }
 
 unsafe impl Send for EventShared {}
@@ -107,6 +113,9 @@ impl IMFAsyncCallback_Impl for EventSink_Impl {
             Err(_) => return Ok(()), // MFT gone — do not re-arm.
         };
         let _ = shared.tx.send(unsafe { ev.GetType() }.unwrap_or(0));
+        if shared.stopped.load(Ordering::SeqCst) {
+            return Ok(());
+        }
         unsafe {
             let _ = shared
                 .evgen
@@ -134,10 +143,10 @@ impl MfEncoder {
         // (their input contract is a DXGI surface on the manager's
         // device), so the CPU path goes straight to the bundled
         // Microsoft software encoder.
-        let mft = if device.is_some() {
+        let (mft, activate) = if device.is_some() {
             activate_h264()?
         } else {
-            activate_software()?
+            (activate_software()?, None)
         };
         let attrs: IMFAttributes = unsafe { mft.GetAttributes() }.context("MFT attributes")?;
         unsafe {
@@ -218,7 +227,11 @@ impl MfEncoder {
         let mut events = None;
         if let Ok(evgen) = mft.cast::<IMFMediaEventGenerator>() {
             let (tx, rx) = mpsc::channel();
-            let shared = Arc::new(EventShared { evgen, tx });
+            let shared = Arc::new(EventShared {
+                evgen,
+                tx,
+                stopped: AtomicBool::new(false),
+            });
             if unsafe {
                 shared
                     .evgen
@@ -244,6 +257,7 @@ impl MfEncoder {
             input_credits: 0,
             pending_outputs: 0,
             _events: events,
+            activate,
             out_provides,
             width,
             height,
@@ -477,6 +491,25 @@ impl Encoder for MfEncoder {
     }
 }
 
+impl Drop for MfEncoder {
+    /// The event pump holds the MFT (through `evgen`) from inside the MFT's
+    /// own event queue, so merely releasing our reference leaks the encoder
+    /// — and its hardware session — for good. Stop the pump and shut the
+    /// MFT down so a restarted or resized stream really frees the old one.
+    fn drop(&mut self) {
+        if let Some(ev) = &self._events {
+            ev.stopped.store(true, Ordering::SeqCst);
+        }
+        unsafe {
+            let _ = self.mft.ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0);
+            let _ = self.mft.ProcessMessage(MFT_MESSAGE_NOTIFY_END_STREAMING, 0);
+            if let Some(a) = self.activate.take() {
+                let _ = a.ShutdownObject();
+            }
+        }
+    }
+}
+
 impl MfEncoder {
     /// End-of-stream: ask the MFT to flush, then pump until it is
     /// hungry again.
@@ -530,7 +563,7 @@ fn activate_software() -> Result<IMFTransform> {
     }
 }
 
-fn activate_h264() -> Result<IMFTransform> {
+fn activate_h264() -> Result<(IMFTransform, Option<IMFActivate>)> {
     unsafe {
         let mut attrs: Option<IMFAttributes> = None;
         MFCreateAttributes(&mut attrs, 1).context("MFCreateAttributes")?;
@@ -578,12 +611,12 @@ fn activate_h264() -> Result<IMFTransform> {
                     let _ = ptr::read(array.add(j));
                 }
                 CoTaskMemFree(Some(array as *const _));
-                return Ok(mft);
+                return Ok((mft, Some(a)));
             }
         }
         CoTaskMemFree(Some(array as *const _));
         // No hardware MFT — the Microsoft software encoder always exists.
-        activate_software()
+        Ok((activate_software()?, None))
     }
 }
 
@@ -617,13 +650,13 @@ fn input_type(w: u32, h: u32, fps: u32) -> Result<IMFMediaType> {
     }
 }
 
-/// BT.709 full-range tagging, matching what our VP conversion writes.
+/// BT.709 limited-range tagging, matching what our VP conversion writes.
 fn tag_bt709(t: &IMFMediaType) -> Result<()> {
     unsafe {
         t.SetUINT32(&MF_MT_VIDEO_PRIMARIES, MFVideoPrimaries_BT709.0 as u32)?;
         t.SetUINT32(&MF_MT_TRANSFER_FUNCTION, MFVideoTransFunc_709.0 as u32)?;
         t.SetUINT32(&MF_MT_YUV_MATRIX, MFVideoTransferMatrix_BT709.0 as u32)?;
-        t.SetUINT32(&MF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_0_255.0 as u32)?;
+        t.SetUINT32(&MF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_16_235.0 as u32)?;
     }
     Ok(())
 }

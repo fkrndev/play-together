@@ -12,6 +12,10 @@ use std::sync::Mutex;
 #[cfg(windows)]
 mod win32;
 
+/// Largest clipboard text synced (bytes). Both ends drop anything bigger,
+/// so there is no point reading and sending it.
+pub const MAX_TEXT_BYTES: usize = 1 << 20;
+
 /// Text applied from the remote side (or already sent). The watcher
 /// compares freshly read clipboard text against this so locally
 /// applied remote clips aren't broadcast straight back.
@@ -45,7 +49,8 @@ impl SyncState {
     pub fn poll(&self) -> Option<String> {
         let mut last = self.last.lock().unwrap();
         let text = get_text()?;
-        if text.is_empty() || last.as_deref() == Some(text.as_str()) {
+        if text.is_empty() || text.len() > MAX_TEXT_BYTES || last.as_deref() == Some(text.as_str())
+        {
             return None;
         }
         *last = Some(text.clone());

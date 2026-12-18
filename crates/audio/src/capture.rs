@@ -32,6 +32,11 @@ pub struct LoopbackCapture {
     event: HANDLE,
     mix_rate: u32,
     mix_channels: u16,
+    /// Id of the default output we opened (full-mix capture only). If the
+    /// user switches default device — headphones in, a dock — the old
+    /// endpoint goes silent, so `pump` fails and the caller reopens.
+    endpoint: Option<String>,
+    last_endpoint_check: std::time::Instant,
 }
 
 impl LoopbackCapture {
@@ -93,6 +98,9 @@ impl LoopbackCapture {
                         == KSDATAFORMAT_SUBTYPE_IEEE_FLOAT
                 });
             if !is_float {
+                if !process_loopback {
+                    free_format(format); // GetMixFormat's CoTaskMem allocation
+                }
                 bail!("loopback mix format is not float32 (tag {tag})");
             }
 
@@ -108,27 +116,34 @@ impl LoopbackCapture {
                 } else {
                     0
                 };
-            client
-                .Initialize(
-                    AUDCLNT_SHAREMODE_SHARED,
-                    flags,
-                    200_000, // 20 ms buffer, in 100 ns units
-                    0,
-                    format,
-                    None,
-                )
-                .context("IAudioClient::Initialize")?;
+            let init = client.Initialize(
+                AUDCLNT_SHAREMODE_SHARED,
+                flags,
+                200_000, // 20 ms buffer, in 100 ns units
+                0,
+                format,
+                None,
+            );
+            // The mix format was only needed for Initialize; free it on
+            // every path (the process-loopback one is our own stack copy).
+            if !process_loopback {
+                free_format(format);
+            }
+            init.context("IAudioClient::Initialize")?;
             client.SetEventHandle(event).context("SetEventHandle")?;
             let capture = client
                 .GetService::<IAudioCaptureClient>()
                 .context("IAudioCaptureClient")?;
             client.Start().context("capture start")?;
+            let endpoint = if process_loopback { None } else { default_render_id() };
             Ok(Self {
                 client,
                 capture,
                 event,
                 mix_rate,
                 mix_channels,
+                endpoint,
+                last_endpoint_check: std::time::Instant::now(),
             })
         }
     }
@@ -138,6 +153,17 @@ impl LoopbackCapture {
     /// empty Vec on timeout (silent desktop is still "captured" — WASAPI
     /// delivers silent buffers, so this path is rare).
     pub fn pump(&mut self, timeout: Duration) -> Result<Vec<f32>> {
+        if let Some(open) = &self.endpoint
+            && self.last_endpoint_check.elapsed() >= Duration::from_secs(1)
+        {
+            self.last_endpoint_check = std::time::Instant::now();
+            // `None` = a transient lookup failure; only a different id counts.
+            if let Some(now) = unsafe { default_render_id() }
+                && &now != open
+            {
+                bail!("default output device changed");
+            }
+        }
         unsafe {
             let wait = WaitForSingleObject(self.event, timeout.as_millis() as u32);
             if wait != WAIT_OBJECT_0 {
@@ -184,9 +210,23 @@ impl Drop for LoopbackCapture {
 }
 
 /// Free the WAVEFORMATEX obtained from `GetMixFormat`.
-#[allow(dead_code)]
 unsafe fn free_format(format: *const WAVEFORMATEX) {
     unsafe { CoTaskMemFree(Some(format as _)) };
+}
+
+/// Endpoint id of the current default render device.
+unsafe fn default_render_id() -> Option<String> {
+    unsafe {
+        let enumerator: IMMDeviceEnumerator =
+            CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()?;
+        let device = enumerator
+            .GetDefaultAudioEndpoint(eRender, eConsole)
+            .ok()?;
+        let id = device.GetId().ok()?;
+        let s = id.to_string().ok();
+        CoTaskMemFree(Some(id.0 as *const _));
+        s
+    }
 }
 
 /// IAudioClient on the default render endpoint (full system mix).
@@ -239,16 +279,14 @@ unsafe fn activate_process_loopback(pid: u32) -> Result<IAudioClient> {
         // PROPVARIANT { vt = VT_BLOB, blob = { cbSize, pBlobData } } —
         // 24 bytes on x64: u16 vt + 6 reserved, u32 cbSize at +8,
         // pointer at +16.
-        let mut prop_buf = [0u8; 24];
-        prop_buf[0..2].copy_from_slice(&65u16.to_le_bytes()); // VT_BLOB
-        prop_buf[8..12].copy_from_slice(
-            &(std::mem::size_of::<AUDIOCLIENT_ACTIVATION_PARAMS>() as u32)
-                .to_le_bytes(),
-        );
-        prop_buf[16..24].copy_from_slice(
-            &(&params as *const AUDIOCLIENT_ACTIVATION_PARAMS as usize)
-                .to_le_bytes(),
-        );
+        // `[u64; 3]` rather than `[u8; 24]`: PROPVARIANT is 8-byte aligned.
+        // Little-endian words: vt = 65 (VT_BLOB) in the first, cbSize in the
+        // low half of the second, the blob pointer in the third.
+        let prop_buf: [u64; 3] = [
+            65,
+            std::mem::size_of::<AUDIOCLIENT_ACTIVATION_PARAMS>() as u64,
+            &params as *const AUDIOCLIENT_ACTIVATION_PARAMS as usize as u64,
+        ];
         let propvar = prop_buf.as_ptr() as *const PROPVARIANT;
 
         let (tx, rx) = mpsc::channel();
