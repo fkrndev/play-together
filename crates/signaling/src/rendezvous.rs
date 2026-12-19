@@ -158,17 +158,38 @@ impl RvConn {
 
 /// Host side: stays registered; punches toward introduced clients and
 /// opens relay ports when asked. `relays` collects the relay addresses in
-/// use, so the host can tell relayed sessions apart.
+/// use, so the host can tell relayed sessions apart. `server` is a
+/// `host:port` string resolved on EVERY attempt — a SocketAddr resolved
+/// once up front would pin retries to a stale IP after a DNS change.
 pub async fn host_loop(
     ep: quinn::Endpoint,
     raw: Arc<UdpSocket>,
-    server: SocketAddr,
+    server: String,
     id: Identity,
     relays: Arc<Mutex<Vec<SocketAddr>>>,
     registered: tokio::sync::watch::Sender<Option<String>>,
 ) {
     let mut wait = Duration::from_secs(1);
     loop {
+        let server = match tokio::net::lookup_host(&server).await {
+            Ok(mut it) => match it.next() {
+                Some(a) => a,
+                None => {
+                    tracing::warn!("rendezvous: no addresses for {server}");
+                    let _ = registered.send(None);
+                    tokio::time::sleep(wait).await;
+                    wait = (wait * 2).min(Duration::from_secs(30));
+                    continue;
+                }
+            },
+            Err(e) => {
+                tracing::warn!("rendezvous: resolve {server}: {e:#}");
+                let _ = registered.send(None);
+                tokio::time::sleep(wait).await;
+                wait = (wait * 2).min(Duration::from_secs(30));
+                continue;
+            }
+        };
         match host_once(&ep, &raw, server, &id, &relays, &registered).await {
             Ok(()) => wait = Duration::from_secs(1),
             Err(e) => tracing::warn!("rendezvous: {e:#}"),

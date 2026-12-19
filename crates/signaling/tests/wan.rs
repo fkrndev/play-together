@@ -66,7 +66,7 @@ async fn wan_direct_connect() {
     tokio::spawn(host_loop(
         host_ep.clone(),
         host_raw,
-        srv_addr,
+        srv_addr.to_string(),
         host_id.clone(),
         Arc::new(Mutex::new(Vec::new())),
         reg_tx,
@@ -206,7 +206,7 @@ async fn wan_relayed_connect() {
     tokio::spawn(host_loop(
         host_ep.clone(),
         host_raw,
-        srv_addr,
+        srv_addr.to_string(),
         host_id.clone(),
         Arc::new(Mutex::new(Vec::new())),
         reg_tx,

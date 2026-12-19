@@ -204,7 +204,9 @@ async fn main() -> Result<()> {
     };
 
     if let Some(srv) = &args.signaling {
-        let srv = tokio::net::lookup_host(srv.as_str())
+        // Early resolve only to fail fast on a typo'd host — host_loop
+        // itself re-resolves on every attempt (DNS failover-safe).
+        let _ = tokio::net::lookup_host(srv.as_str())
             .await
             .with_context(|| format!("resolve {srv}"))?
             .next()
@@ -213,7 +215,7 @@ async fn main() -> Result<()> {
         tokio::spawn(host_loop(
             ep.clone(),
             raw,
-            srv,
+            srv.clone(),
             id.clone(),
             Arc::new(Mutex::new(Vec::new())),
             tx,
