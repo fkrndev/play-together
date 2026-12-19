@@ -24,6 +24,9 @@ pub enum HostEvent {
     Ready { host_id: String },
     /// A client connected (or left).
     Peer { line: String },
+    /// Rendezvous progress/warning forwarded from the host log. An
+    /// empty `text` clears the status (registration succeeded).
+    Status { text: String },
     /// Process exited (intentional stop or crash).
     Exit { code: Option<i32> },
 }
@@ -178,6 +181,20 @@ impl HostState {
                         let _ = app2.emit(HOST_EVENT, HostEvent::Ready { host_id: id });
                     }
                 }
+                // Rendezvous retries surface as `rendezvous: ...` warns;
+                // pass them through so the UI can say WHY the code may
+                // not work over WAN yet. Registration clears it.
+                if line.contains("registered with the rendezvous") {
+                    let _ = app2.emit(HOST_EVENT, HostEvent::Status { text: String::new() });
+                } else if line.contains("rendezvous:") {
+                    let text = line
+                        .rsplit_once("rendezvous:")
+                        .map(|(_, m)| strip_ansi(m).trim().to_string())
+                        .unwrap_or_default();
+                    if !text.is_empty() {
+                        let _ = app2.emit(HOST_EVENT, HostEvent::Status { text });
+                    }
+                }
                 if line.contains("client joined") || line.contains("client left") {
                     let _ = app2.emit(HOST_EVENT, HostEvent::Peer { line });
                 }
@@ -198,6 +215,24 @@ impl HostState {
         }
         Ok(())
     }
+}
+
+/// Drop ANSI escape sequences (tracing colors) from a log line.
+fn strip_ansi(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\u{1b}' && chars.peek() == Some(&'[') {
+            for c in chars.by_ref() {
+                if c == 'm' {
+                    break;
+                }
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
 
 fn extract_host_id(line: &str) -> Option<String> {

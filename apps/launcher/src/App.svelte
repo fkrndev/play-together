@@ -31,6 +31,9 @@
   let hostPin = $state("");
   let hostPeers = $state(0);
   let hostError = $state("");
+  let hostStatus = $state(""); // warning dari rendezvous ("" = bersih)
+  let hostSlow = $state(false); // starting kelamaan -> tawarkan retry
+  let hostSlowTimer = null;
   let hostStopping = false;
   // Apa yang boleh dipakai tamu, kualitas video, audio yang disenyapkan.
   let allowMouse = $state(true);
@@ -231,6 +234,8 @@
             0,
             hostPeers + (m.line.includes("left") ? -1 : 1),
           );
+        } else if (m.type === "status") {
+          hostStatus = m.text;
         } else if (m.type === "exit") {
           if (hostPhase !== "idle" && !hostStopping) {
             hostError =
@@ -239,6 +244,8 @@
           hostPhase = "idle";
           hostId = "";
           hostPeers = 0;
+          hostStatus = "";
+          hostSlow = false;
           hostStopping = false;
         }
       })
@@ -306,11 +313,19 @@
       .catch(() => {});
   }
 
-  async function startHost() {
+  async function startHost(keepPin = false) {
     hostError = "";
     hostPeers = 0;
+    hostStatus = "";
+    hostSlow = false;
     hostStopping = false;
-    hostPin = newPin();
+    clearTimeout(hostSlowTimer);
+    // Siapkan host bisa lambat kalau server kode sedang down — tampilkan
+    // opsi retry setelah 15 detik daripada spinner selamanya.
+    hostSlowTimer = setTimeout(() => {
+      if (hostPhase === "starting") hostSlow = true;
+    }, 15000);
+    if (!keepPin) hostPin = newPin();
     hostPhase = "starting";
     try {
       await invoke("host_start", {
@@ -329,6 +344,17 @@
     }
   }
 
+  // "Coba lagi": respawn pt-host agar registrasi ke server kode langsung
+  // diulang — tidak menunggu backoff internal (bisa sampai 30 dtk).
+  async function retryHost() {
+    hostStopping = true;
+    try {
+      await invoke("host_stop");
+    } catch {}
+    hostPhase = "idle";
+    await startHost(true);
+  }
+
   async function stopHost() {
     hostStopping = true;
     try {
@@ -339,6 +365,9 @@
     hostPhase = "idle";
     hostId = "";
     hostPeers = 0;
+    hostStatus = "";
+    hostSlow = false;
+    clearTimeout(hostSlowTimer);
   }
 
   async function connect() {
@@ -538,6 +567,14 @@
           {:else if hostPhase === "starting"}
             <div class="center"><span class="spinner"></span></div>
             <p class="pc-hint">Menyiapkan host…</p>
+            {#if hostStatus}
+              <p class="peers warn-status"><X size={13} /> {hostStatus}</p>
+            {/if}
+            {#if hostSlow || hostStatus}
+              <button class="ghost small wide" onclick={retryHost}>
+                <RefreshCw size={13} /> Coba lagi
+              </button>
+            {/if}
           {:else}
             <div class="share-kv">
               <div class="kv">
@@ -577,6 +614,12 @@
               <Users size={14} />
               {hostPeers > 0 ? `${hostPeers} pemain terhubung` : "Menunggu pemain…"}
             </p>
+            {#if hostStatus}
+              <p class="peers warn-status"><X size={13} /> {hostStatus}</p>
+              <button class="ghost small wide" onclick={retryHost}>
+                <RefreshCw size={13} /> Coba sambung ulang
+              </button>
+            {/if}
             <button class="danger" onclick={stopHost}>
               <Square size={13} /> Berhenti
             </button>
@@ -1057,6 +1100,11 @@
     align-items: center;
     justify-content: center;
     gap: 8px;
+  }
+  .warn-status {
+    color: #e0a44c;
+    font-size: 11px;
+    word-break: break-word;
   }
   .share-kv {
     display: grid;
