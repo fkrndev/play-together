@@ -561,7 +561,7 @@
             <p class="pc-hint">
               Bagikan layar dan kontrol PC ini ke teman lewat kode + PIN.
             </p>
-            <button class="primary-btn" onclick={startHost}>
+            <button class="primary-btn" onclick={() => startHost()}>
               <Play size={15} /> Bagikan
             </button>
           {:else if hostPhase === "starting"}
